@@ -1,10 +1,7 @@
 import torch.nn as nn
 from torchvision import models
 
-
 class MultiHeadResNet50(nn.Module):
-    '''A multi-head ResNet-50 model for predicting ERICA_RIGHT and ERICA_LEFT scores from brain MRI images.'''
-    
     def __init__(self, num_classes=4):
         super().__init__()
         self.backbone = models.resnet50(weights=models.ResNet50_Weights.DEFAULT)
@@ -19,7 +16,7 @@ class MultiHeadResNet50(nn.Module):
 
         # Creates a new fully connected linear layer (2048 -> num_classes) that predicts the ERICA_RIGHT score logits.
         self.fc_erica_r = nn.Linear(in_features, num_classes)
-
+        
         # Creates a new fully connected linear layer (2048 -> num_classes) that predicts the ERICA_LEFT score logits.
         self.fc_erica_l = nn.Linear(in_features, num_classes)
 
@@ -46,4 +43,3 @@ class MultiHeadResNet50(nn.Module):
             "erica_r": self.fc_erica_r(feat),
             "erica_l": self.fc_erica_l(feat),
         }
-    

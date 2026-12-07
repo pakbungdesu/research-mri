@@ -1,24 +1,21 @@
+import random
+import numpy as np
 import torch
 import torch.nn as nn
 from src import config
-from src.dataset import get_dataloaders
+from src.dataset import get_kfold_dataloaders
 from src.model import MultiHeadResNet50
 
 
+def seed_everything(seed=42):
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+
 def evaluate(model, loader, criterion, device, heads):
-    """Evaluates the model on a given dataloader and returns average loss and per-head accuracies.
-    args:
-        model (nn.Module): The trained model to evaluate.
-        loader (DataLoader): The dataloader for the dataset to evaluate on.
-        criterion (nn.Module): The loss function used during training.
-        device (torch.device): The device to run the evaluation on (CPU or GPU).
-        heads (list): A list of head names to evaluate (e.g., ["erica_r", "erica_l"]).
-
-    returns:
-        avg_loss (float): The average loss over the entire dataset.
-        accuracies (dict): A dictionary containing the accuracy for each head.
-    """
-
+    """Evaluates a single model on a dataloader and returns average loss and per-head accuracies."""
     model.eval()
     total_loss = 0.0
     correct = {h: 0 for h in heads}
@@ -41,68 +38,99 @@ def evaluate(model, loader, criterion, device, heads):
     return avg_loss, accuracies
 
 
-def train(val_size=0.1765, test_size=0.15):
-    '''Trains the MultiHeadResNet50 model on the brain MRI dataset and evaluates it on validation and test sets.
-    args:
-        val_size (float): The proportion of the training data to use for validation.
-        test_size (float): The proportion of the entire dataset to use for testing.
-    returns:
-        None
-    '''
-    
+def train(n_splits=5, test_size=0.15):
+    """
+    Trains MultiHeadResNet50 using StratifiedGroupKFold cross-validation,
+    saves the best checkpoint per fold, and evaluates the ensemble on the test set.
+    """
+    seed_everything(config.RANDOM_SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
-    best_model_path = config.CHECKPOINT_DIR / "best_resnet50.pth"
-
-    # Unpack all 3 dataloaders using your updated function signature
-    train_loader, val_loader, test_loader = get_dataloaders(
-        val_size=val_size, test_size=test_size
-    )
-
-    model = MultiHeadResNet50(num_classes=config.NUM_CLASSES).to(device)
-    criterion = nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=config.LEARNING_RATE)
-
-    best_val_loss = float("inf")
     heads = ["erica_r", "erica_l"]
 
-    for epoch in range(1, config.EPOCHS + 1):
-        model.train()
-        train_loss = 0.0
+    folds, test_loader = get_kfold_dataloaders(n_splits=n_splits, test_size=test_size)
+    fold_results = []
 
-        for imgs, labels in train_loader:
-            imgs = imgs.to(device)
-            optimizer.zero_grad()
-            outputs = model(imgs)
-
-            loss = sum(criterion(outputs[h], labels[h].to(device)) for h in heads)
-            loss.backward()
-            optimizer.step()
-            train_loss += loss.item() * imgs.size(0)
-
-        train_loss /= len(train_loader.dataset)
-        val_loss, val_acc = evaluate(model, val_loader, criterion, device, heads)
-
-        print(
-            f"Epoch {epoch:02d}/{config.EPOCHS} | "
-            f"Train Loss: {train_loss:.4f} | "
-            f"Val Loss: {val_loss:.4f} | "
-            f"Val Acc (R/L): {val_acc['erica_r']:.2%} / {val_acc['erica_l']:.2%}"
+    for fold, train_loader, val_loader in folds:
+        print(f"\n========== Fold {fold}/{n_splits} ==========")
+        model = MultiHeadResNet50(num_classes=config.NUM_CLASSES).to(device)
+        criterion = nn.CrossEntropyLoss()
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=config.LEARNING_RATE, weight_decay=1e-4
         )
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.EPOCHS)
 
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
-            torch.save(model.state_dict(), best_model_path)
-            print("  -> Saved new best model.")
+        best_val_loss = float("inf")
+        best_val_acc = None
+        fold_ckpt = config.CHECKPOINT_DIR / f"best_resnet50_fold{fold}.pth"
 
-    # Final unbiased evaluation on the held-out test set using the best checkpoint
-    print("\n--- Final Test Evaluation ---")
-    model.load_state_dict(torch.load(best_model_path, map_location=device))
-    test_loss, test_acc = evaluate(model, test_loader, criterion, device, heads)
+        for epoch in range(1, config.EPOCHS + 1):
+            model.train()
+            train_loss = 0.0
+
+            for imgs, labels in train_loader:
+                imgs = imgs.to(device)
+                optimizer.zero_grad()
+                outputs = model(imgs)
+
+                loss = sum(criterion(outputs[h], labels[h].to(device)) for h in heads)
+                loss.backward()
+                optimizer.step()
+                train_loss += loss.item() * imgs.size(0)
+
+            scheduler.step()
+            train_loss /= len(train_loader.dataset)
+            val_loss, val_acc = evaluate(model, val_loader, criterion, device, heads)
+
+            print(
+                f"Epoch {epoch:02d}/{config.EPOCHS} | "
+                f"Train Loss: {train_loss:.4f} | "
+                f"Val Loss: {val_loss:.4f} | "
+                f"Val Acc (R/L): {val_acc['erica_r']:.2%} / {val_acc['erica_l']:.2%}"
+            )
+
+            if val_loss < best_val_loss:
+                best_val_loss = val_loss
+                best_val_acc = val_acc
+                torch.save(model.state_dict(), fold_ckpt)
+                print(f"  -> Saved new best model for Fold {fold}.")
+
+        fold_results.append((fold, best_val_loss, best_val_acc))
+
+    # Cross-Validation Summary
+    avg_r = sum(r[2]["erica_r"] for r in fold_results) / n_splits
+    avg_l = sum(r[2]["erica_l"] for r in fold_results) / n_splits
+    print(f"\n=== {n_splits}-Fold Cross-Validation Summary ===")
+    print(f"Mean Val Acc ERICA_RIGHT: {avg_r:.2%} | Mean Val Acc ERICA_LEFT: {avg_l:.2%}")
+
+    # Final Ensemble Evaluation on the Held-Out Test Set
+    print("\n--- Final Ensemble Test Evaluation ---")
+    fold_models = []
+    for fold in range(1, n_splits + 1):
+        m = MultiHeadResNet50(num_classes=config.NUM_CLASSES).to(device)
+        m.load_state_dict(
+            torch.load(config.CHECKPOINT_DIR / f"best_resnet50_fold{fold}.pth", map_location=device)
+        )
+        m.eval()
+        fold_models.append(m)
+
+    correct = {h: 0 for h in heads}
+    total_samples = len(test_loader.dataset)
+
+    with torch.no_grad():
+        for imgs, labels in test_loader:
+            imgs = imgs.to(device)
+            avg_probs = {
+                h: sum(torch.softmax(m(imgs)[h], dim=1) for m in fold_models) / n_splits
+                for h in heads
+            }
+            for h in heads:
+                preds = avg_probs[h].argmax(dim=1)
+                correct[h] += (preds == labels[h].to(device)).sum().item()
+
     print(
-        f"Test Loss: {test_loss:.4f} | "
-        f"Test Acc ERICA_RIGHT: {test_acc['erica_r']:.2%} | "
-        f"Test Acc ERICA_LEFT: {test_acc['erica_l']:.2%}"
+        f"Ensemble Test Acc ERICA_RIGHT: {correct['erica_r'] / total_samples:.2%} | "
+        f"ERICA_LEFT: {correct['erica_l'] / total_samples:.2%}"
     )
 
 
