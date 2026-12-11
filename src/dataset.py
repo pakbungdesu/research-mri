@@ -1,8 +1,8 @@
 import pandas as pd
 import torch
-from PIL import Image
+from PIL import Image, ImageOps
 from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from src import config
 
@@ -23,57 +23,39 @@ def load_matched_records():
             row["File"] = scan_id
             row["image_path"] = str(img_path)
             row["subject_id"] = scan_id.split("_")[0]
-            # Stratification helper key (most severe stage between Left and Right)
             row["max_stage"] = max(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
             records.append(row)
 
     return pd.DataFrame(records)
 
 
-def balance_train_dataframe(train_df, max_multiplier=4, random_state=42):
+def expand_hemispheres(df):
     """
-    Balances classes in train_df by oversampling minority (ERICA_RIGHT, ERICA_LEFT)
-    combinations up to max_count, capped at max_multiplier * original_count to avoid
-    overfitting on ultra-rare pairs.
-
-    args:
-        train_df (pd.DataFrame): Training records with 'ERICA_RIGHT' and 'ERICA_LEFT'.
-        max_multiplier (int): Maximum times a minority class can be multiplied.
-        random_state (int): Seed for reproducibility.
-    returns:
-        pd.DataFrame: Balanced and shuffled training DataFrame.
+    Expands each scan row into two independent hemisphere samples ('R' and 'L'),
+    doubling the dataset size while preserving subject_id for leak-free splitting.
     """
-    df = train_df.copy()
-    df["joint_class"] = (
-        df["ERICA_RIGHT"].astype(int).astype(str)
-        + "_"
-        + df["ERICA_LEFT"].astype(int).astype(str)
-    )
-
-    max_count = df["joint_class"].value_counts().max()
-    balanced_parts = []
-
-    for _, group in df.groupby("joint_class"):
-        target_count = min(max_count, len(group) * max_multiplier)
-        if len(group) < target_count:
-            oversampled = group.sample(
-                n=target_count, replace=True, random_state=random_state
-            )
-            balanced_parts.append(oversampled)
-        else:
-            balanced_parts.append(group)
-
-    return (
-        pd.concat(balanced_parts, ignore_index=True)
-        .sample(frac=1.0, random_state=random_state)
-        .drop(columns=["joint_class", "max_stage"], errors="ignore")
-        .reset_index(drop=True)
-    )
+    hemi_records = []
+    for _, row in df.iterrows():
+        for side, col in [("R", "ERICA_RIGHT"), ("L", "ERICA_LEFT")]:
+            item = row.to_dict()
+            item["side"] = side
+            item["label"] = int(row[col])
+            hemi_records.append(item)
+    return pd.DataFrame(hemi_records)
 
 
-class BrainMRIDataset(Dataset):
+class ZScoreNormalize:
+    """Applies per-image z-score normalization to handle scanner contrast variance."""
+
+    def __call__(self, tensor):
+        mean = tensor.mean()
+        std = tensor.std()
+        return (tensor - mean) / (std + 1e-8)
+
+
+class BrainHemisphereDataset(Dataset):
     def __init__(self, dataframe, transform=None):
-        self.df = dataframe
+        self.df = dataframe.reset_index(drop=True)
         self.transform = transform
 
     def __len__(self):
@@ -83,50 +65,47 @@ class BrainMRIDataset(Dataset):
         row = self.df.iloc[idx]
         img = Image.open(row["image_path"]).convert("RGB").crop(config.CROP_BOX)
 
-        if self.transform:
-            img = self.transform(img)
+        w, h = img.size
+        mid_x = w // 2
 
-        labels = {
-            "erica_r": torch.tensor(int(row["ERICA_RIGHT"]), dtype=torch.long),
-            "erica_l": torch.tensor(int(row["ERICA_LEFT"]), dtype=torch.long),
-        }
-        return img, labels
+        # Note: In standard radiological coronal view, image-left is anatomical Right.
+        # Flipping one side horizontally aligns both hemispheres to the exact same orientation.
+        if row["side"] == "R":
+            hemi_img = img.crop((0, 0, mid_x, h))
+        else:
+            hemi_img = ImageOps.mirror(img.crop((mid_x, 0, w, h)))
+
+        if self.transform:
+            hemi_img = self.transform(hemi_img)
+
+        label = torch.tensor(int(row["label"]), dtype=torch.long)
+        return hemi_img, label, row["side"], row["File"]
 
 
 def get_transforms():
-    """Returns training (with safe MRI augmentations) and validation/test transforms."""
     target_size = (config.IMG_SIZE, config.IMG_SIZE)
-    imagenet_normalize = transforms.Normalize(
-        mean=[0.485, 0.456, 0.406],
-        std=[0.229, 0.224, 0.225]
-    )
 
     train_tfms = transforms.Compose([
         transforms.Resize(target_size),
         transforms.RandomAffine(
-            degrees=8,               # Safe minor rotation
-            translate=(0.04, 0.04),  # Safe minor shifting
-            scale=(0.96, 1.04)       # Safe minor scaling
+            degrees=8,
+            translate=(0.04, 0.04),
+            scale=(0.95, 1.05),
         ),
-        transforms.ColorJitter(brightness=0.1, contrast=0.1),  # Safe intensity tweaks
         transforms.ToTensor(),
-        imagenet_normalize
+        ZScoreNormalize(),
     ])
 
     val_tfms = transforms.Compose([
         transforms.Resize(target_size),
         transforms.ToTensor(),
-        imagenet_normalize
+        ZScoreNormalize(),
     ])
 
     return train_tfms, val_tfms
 
 
 def get_kfold_dataloaders(n_splits=5, test_size=0.15):
-    """
-    Holds out an untouched test set first, then yields (fold, train_loader, val_loader)
-    using StratifiedGroupKFold with class-balanced augmentation on training splits only.
-    """
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms()
 
@@ -134,13 +113,15 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15):
     gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=config.RANDOM_SEED)
     train_val_idx, test_idx = next(gss_test.split(full_df, groups=full_df["subject_id"]))
     train_val_df = full_df.iloc[train_val_idx].reset_index(drop=True)
-    test_df = full_df.iloc[test_idx].reset_index(drop=True)
+    test_df = expand_hemispheres(full_df.iloc[test_idx])
 
     test_loader = DataLoader(
-        BrainMRIDataset(test_df, val_tfms), batch_size=config.BATCH_SIZE, shuffle=False
+        BrainHemisphereDataset(test_df, val_tfms),
+        batch_size=config.BATCH_SIZE,
+        shuffle=False,
     )
 
-    # 2. Stratified K-Fold grouped by Subject ID (preserves stage proportions across folds)
+    # 2. Stratified K-Fold grouped by Subject ID
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
     folds = []
 
@@ -148,24 +129,18 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15):
         sgkf.split(train_val_df, y=train_val_df["max_stage"], groups=train_val_df["subject_id"]),
         start=1,
     ):
-        raw_train_df = train_val_df.iloc[train_idx].reset_index(drop=True)
-        val_df = train_val_df.iloc[val_idx].reset_index(drop=True)
+        raw_train_df = expand_hemispheres(train_val_df.iloc[train_idx])
+        val_df = expand_hemispheres(train_val_df.iloc[val_idx])
 
-        balanced_train_df = balance_train_dataframe(
-            raw_train_df, random_state=config.RANDOM_SEED + fold
-        )
-        print(
-            f"Fold {fold}: Raw Train={len(raw_train_df)} -> "
-            f"Balanced Train={len(balanced_train_df)} | Val={len(val_df)}"
-        )
+        print(f"Fold {fold}: Train Hemispheres={len(raw_train_df)} | Val Hemispheres={len(val_df)}")
 
         train_loader = DataLoader(
-            BrainMRIDataset(balanced_train_df, train_tfms),
+            BrainHemisphereDataset(raw_train_df, train_tfms),
             batch_size=config.BATCH_SIZE,
             shuffle=True,
         )
         val_loader = DataLoader(
-            BrainMRIDataset(val_df, val_tfms),
+            BrainHemisphereDataset(val_df, val_tfms),
             batch_size=config.BATCH_SIZE,
             shuffle=False,
         )
