@@ -23,7 +23,6 @@ def load_matched_records():
             row["File"] = scan_id
             row["image_path"] = str(img_path)
             row["subject_id"] = scan_id.split("_")[0]
-            # Use min_stage as well so Class 0 subjects are explicitly stratified
             row["min_stage"] = min(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
             row["max_stage"] = max(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
             records.append(row)
@@ -32,10 +31,6 @@ def load_matched_records():
 
 
 def expand_hemispheres(df):
-    """
-    Expands each scan row into two independent hemisphere samples ('R' and 'L'),
-    doubling the dataset size while preserving subject_id for leak-free splitting.
-    """
     hemi_records = []
     for _, row in df.iterrows():
         for side, col in [("R", "ERICA_RIGHT"), ("L", "ERICA_LEFT")]:
@@ -68,7 +63,7 @@ class ForegroundGaussianNoise:
 
     def __call__(self, tensor):
         if torch.rand(1).item() < self.p:
-            mask = tensor != 0.0
+            mask = tensor > (tensor.min() + 1e-4)
             noise = torch.randn_like(tensor) * self.std
             tensor = tensor + noise * mask
         return tensor
@@ -101,8 +96,17 @@ class BrainHemisphereDataset(Dataset):
         return hemi_img, label, row["side"], row["File"]
 
 
-def get_transforms():
+def get_transforms(backbone="resnet18"):
     target_size = (config.IMG_SIZE, config.IMG_SIZE)
+
+    if backbone == "biomedclip":
+        # Native BiomedCLIP / OpenAI CLIP normalization stats
+        norm_step = transforms.Normalize(
+            mean=(0.48145466, 0.4578275, 0.40821073),
+            std=(0.26862954, 0.26130258, 0.27577711),
+        )
+    else:
+        norm_step = ZScoreNormalize()
 
     train_tfms = transforms.Compose([
         transforms.Resize(target_size),
@@ -114,34 +118,31 @@ def get_transforms():
         transforms.ColorJitter(brightness=0.2, contrast=0.2),
         transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0))], p=0.3),
         transforms.ToTensor(),
-        ZScoreNormalize(),
-        ForegroundGaussianNoise(std=0.05, p=0.5),
+        norm_step,
+        ForegroundGaussianNoise(std=0.03, p=0.5),
     ])
 
     val_tfms = transforms.Compose([
         transforms.Resize(target_size),
         transforms.ToTensor(),
-        ZScoreNormalize(),
+        norm_step,
     ])
 
     return train_tfms, val_tfms
 
 
 def _stratified_group_holdout(full_df, test_size=0.15):
-    """Uses StratifiedGroupKFold so Class 0 and Class 1 subjects are represented in Test."""
     n_splits = max(2, round(1.0 / test_size))
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
-    # Stratify on min_stage so Class 0 subjects are evenly distributed
     train_idx, test_idx = next(
         sgkf.split(full_df, y=full_df["min_stage"], groups=full_df["subject_id"])
     )
     return full_df.iloc[train_idx].reset_index(drop=True), full_df.iloc[test_idx].reset_index(drop=True)
 
 
-def get_train_test_dataloaders(test_size=0.15):
-    """Splits data into Stratified Train and Test grouped by subject_id."""
+def get_train_test_dataloaders(test_size=0.15, backbone="resnet18"):
     full_df = load_matched_records()
-    train_tfms, val_tfms = get_transforms()
+    train_tfms, val_tfms = get_transforms(backbone=backbone)
 
     raw_train_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
     train_df = expand_hemispheres(raw_train_df)
@@ -162,11 +163,10 @@ def get_train_test_dataloaders(test_size=0.15):
     return train_loader, test_loader
 
 
-def get_kfold_dataloaders(n_splits=5, test_size=0.15):
+def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="resnet18"):
     full_df = load_matched_records()
-    train_tfms, val_tfms = get_transforms()
+    train_tfms, val_tfms = get_transforms(backbone=backbone)
 
-    # 1. Hold out final Test set with StratifiedGroupKFold (prevents 0 support for Class 0)
     train_val_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
     test_df = expand_hemispheres(raw_test_df)
 
@@ -176,7 +176,6 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15):
         shuffle=False,
     )
 
-    # 2. Stratified K-Fold grouped by Subject ID
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
     folds = []
 

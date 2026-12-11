@@ -74,12 +74,21 @@ def _train(
     class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
     criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=class_weights)
 
-    lr = 1e-3 if backbone == "biomedclip" else config.LEARNING_RATE
-    optimizer = torch.optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=lr,
-        weight_decay=1e-2 if backbone == "biomedclip" else 1e-1,
-    )
+    if backbone == "biomedclip":
+        vit_params = [p for p in model.visual.parameters() if p.requires_grad]
+        head_params = list(model.head.parameters()) + [model.biases]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": vit_params, "lr": 1e-5, "weight_decay": 1e-2},
+                {"params": head_params, "lr": 5e-4, "weight_decay": 1e-2},
+            ]
+        )
+    else:
+        optimizer = torch.optim.AdamW(
+            filter(lambda p: p.requires_grad, model.parameters()),
+            lr=config.LEARNING_RATE,
+            weight_decay=1e-1,
+        )
 
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.EPOCHS)
 
@@ -140,8 +149,8 @@ def _train(
     return best_qwk
 
 
-def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18"):
-    """Evaluates 1 or more saved checkpoints on test_loader using Horizontal Flip TTA."""
+def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18", use_flip_tta=False):
+    """Evaluates 1 or more saved checkpoints on test_loader."""
     models_list = []
 
     for path in ckpt_paths:
@@ -152,7 +161,7 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18")
             freeze_early=False,
             device=device,
         )
-        m.load_state_dict(torch.load(path, map_location=device))
+        m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
         m.eval()
         models_list.append(m)
 
@@ -161,11 +170,12 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18")
     with torch.no_grad():
         for imgs, targets, sides, _ in test_loader:
             imgs = imgs.to(device)
-            imgs_flipped = torch.flip(imgs, dims=[3])
+            avg_probs = sum(torch.sigmoid(m(imgs)) for m in models_list) / len(models_list)
 
-            probs_orig = sum(torch.sigmoid(m(imgs)) for m in models_list) / len(models_list)
-            probs_flip = sum(torch.sigmoid(m(imgs_flipped)) for m in models_list) / len(models_list)
-            avg_probs = 0.5 * (probs_orig + probs_flip)
+            if use_flip_tta:
+                imgs_flipped = torch.flip(imgs, dims=[3])
+                probs_flip = sum(torch.sigmoid(m(imgs_flipped)) for m in models_list) / len(models_list)
+                avg_probs = 0.5 * (avg_probs + probs_flip)
 
             preds = (avg_probs > 0.5).sum(dim=1).cpu().numpy()
             targets_np = targets.numpy()
@@ -195,7 +205,9 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
     ckpt_paths = []
 
     if use_validation:
-        folds, test_loader = get_kfold_dataloaders(n_splits=n_splits, test_size=test_size)
+        folds, test_loader = get_kfold_dataloaders(
+            n_splits=n_splits, test_size=test_size, backbone=backbone
+        )
         fold_qwks = []
 
         for fold, train_loader, val_loader in folds:
@@ -215,7 +227,7 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
         print(f"\n=== Mean Validation QWK across {n_splits} folds: {np.mean(fold_qwks):.4f} ===")
     else:
         print("\n========== Direct Train-Test Mode (No Validation) ==========")
-        train_loader, test_loader = get_train_test_dataloaders(test_size=test_size)
+        train_loader, test_loader = get_train_test_dataloaders(test_size=test_size, backbone=backbone)
         ckpt_path = config.CHECKPOINT_DIR / f"final_ordinal_{backbone}.pth"
         _train(
             train_loader=train_loader,
