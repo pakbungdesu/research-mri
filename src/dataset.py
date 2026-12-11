@@ -44,13 +44,16 @@ def expand_hemispheres(df):
     return pd.DataFrame(hemi_records)
 
 
+# Compute z-score on brain foreground pixels only
 class ZScoreNormalize:
-    """Applies per-image z-score normalization to handle scanner contrast variance."""
-
     def __call__(self, tensor):
-        mean = tensor.mean()
-        std = tensor.std()
-        return (tensor - mean) / (std + 1e-8)
+        mask = tensor > 0.05
+        if mask.any():
+            mean = tensor[mask].mean()
+            std = tensor[mask].std()
+            tensor = (tensor - mean) / (std + 1e-8)
+            tensor[~mask] = 0.0  # Keep background cleanly at 0
+        return tensor
 
 
 class BrainHemisphereDataset(Dataset):

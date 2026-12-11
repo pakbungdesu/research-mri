@@ -51,8 +51,8 @@ def _train(train_loader, device, ckpt_path, val_loader=None, label="Run"):
     - If val_loader is None: trains for all epochs and saves the final checkpoint.
     """
     model = OrdinalResNet18(num_classes=config.NUM_CLASSES, dropout=0.5, freeze_early=True).to(device)
-    class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
-    criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=class_weights)
+    # class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
+    criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=None)
 
     optimizer = torch.optim.AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
@@ -115,6 +115,7 @@ def _train(train_loader, device, ckpt_path, val_loader=None, label="Run"):
 def evaluate_test_ensemble(ckpt_paths, test_loader, device):
     """Evaluates 1 or more saved checkpoints on test_loader using Horizontal Flip TTA."""
     models_list = []
+
     for path in ckpt_paths:
         m = OrdinalResNet18(num_classes=config.NUM_CLASSES).to(device)
         m.load_state_dict(torch.load(path, map_location=device))
@@ -190,8 +191,7 @@ def train(use_validation=True, n_splits=5, test_size=0.15):
         )
         ckpt_paths.append(ckpt_path)
 
-    print("\n--- Final Test Evaluation ---")
-    evaluate_test_ensemble(ckpt_paths, test_loader, device)
+    return ckpt_paths, test_loader, device
 
 
 if __name__ == "__main__":

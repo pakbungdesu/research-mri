@@ -5,34 +5,29 @@ from torchvision import models
 
 
 class OrdinalResNet18(nn.Module):
-    """
-    Single-hemisphere ordinal classifier using ResNet-18 + CORAL head.
-    Outputs K-1 cumulative logits: P(y > 0), P(y > 1), P(y > 2).
-    """
-
-    def __init__(self, num_classes=4, dropout=0.5, freeze_early=True):
+    def __init__(self, num_classes=4, dropout=0.3, freeze_early=True):
         super().__init__()
         self.num_classes = num_classes
         self.backbone = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
 
         if freeze_early:
             for name, param in self.backbone.named_parameters():
-                if any(name.startswith(layer) for layer in ["conv1", "bn1", "layer1", "layer2"]):
+                # Only freeze stem and layer1; let layer2, layer3, layer4 adapt to MRI textures
+                if any(name.startswith(layer) for layer in ["conv1", "bn1", "layer1"]):
                     param.requires_grad = False
 
         in_features = self.backbone.fc.in_features
         self.backbone.fc = nn.Identity()
 
         self.dropout = nn.Dropout(p=dropout)
-        # CORAL shares a single weight vector across K-1 thresholds with distinct biases
         self.fc = nn.Linear(in_features, 1, bias=False)
-        self.biases = nn.Parameter(torch.zeros(num_classes - 1))
+        # Initialize ordinal thresholds spaced apart instead of all at 0.0
+        self.biases = nn.Parameter(torch.tensor([1.0, 0.0, -1.0]))
 
     def forward(self, x):
         feat = self.backbone(x)
         feat = self.dropout(feat)
-        logits = self.fc(feat) + self.biases  # Shape: [B, num_classes - 1]
-        return logits
+        return self.fc(feat) + self.biases
 
 
 class CoralOrdinalLoss(nn.Module):
