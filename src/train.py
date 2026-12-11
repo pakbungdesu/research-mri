@@ -4,7 +4,7 @@ import torch
 from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix
 from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
-from src.model import CoralOrdinalLoss, OrdinalResNet18, logits_to_predictions
+from src.model import CoralOrdinalLoss, OrdinalBiomedCLIP, OrdinalResNet18, logits_to_predictions
 
 
 def seed_everything(seed=42):
@@ -14,12 +14,23 @@ def seed_everything(seed=42):
     torch.cuda.manual_seed_all(seed)
 
 
-def compute_class_weights(train_loader, num_classes, device):
+def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     labels = train_loader.dataset.df["label"].values
     counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
     counts = np.maximum(counts, 1.0)
-    weights = len(labels) / (num_classes * counts)
+    raw_weights = len(labels) / (num_classes * counts)
+    # Square-root smoothing prevents extreme gradient spikes from very rare Class 0
+    weights = np.power(raw_weights, smooth_power)
+    weights = weights / weights.mean()
     return torch.tensor(weights, dtype=torch.float32, device=device)
+
+
+def build_model(backbone, num_classes, dropout, freeze_early, device):
+    if backbone == "biomedclip":
+        return OrdinalBiomedCLIP(num_classes=num_classes, dropout=dropout).to(device)
+    return OrdinalResNet18(
+        num_classes=num_classes, dropout=dropout, freeze_early=freeze_early
+    ).to(device)
 
 
 def evaluate(model, loader, criterion, device):
@@ -44,24 +55,34 @@ def evaluate(model, loader, criterion, device):
     return avg_loss, acc, qwk
 
 
-def _train(train_loader, device, ckpt_path, val_loader=None, label="Run"):
-    """
-    Shared training loop.
-    - If val_loader is provided: tracks validation QWK and saves the best checkpoint.
-    - If val_loader is None: trains for all epochs and saves the final checkpoint.
-    """
-    model = OrdinalResNet18(num_classes=config.NUM_CLASSES, dropout=0.5, freeze_early=True).to(device)
-    # class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
-    criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=None)
+def _train(
+    train_loader,
+    device,
+    ckpt_path,
+    val_loader=None,
+    label="Run",
+    backbone="resnet18",
+    patience=8,
+):
+    model = build_model(
+        backbone=backbone,
+        num_classes=config.NUM_CLASSES,
+        dropout=0.5,
+        freeze_early=True,
+        device=device,
+    )
+    class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
+    criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=class_weights)
 
     optimizer = torch.optim.AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=config.LEARNING_RATE,
-        weight_decay=1e-2,
+        weight_decay=1e-1,
     )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.EPOCHS)
 
     best_qwk = -1.0
+    epochs_without_improvement = 0
 
     for epoch in range(1, config.EPOCHS + 1):
         model.train()
@@ -89,14 +110,20 @@ def _train(train_loader, device, ckpt_path, val_loader=None, label="Run"):
             val_loss, val_acc, val_qwk = evaluate(model, val_loader, criterion, device)
             print(
                 f"Epoch {epoch:02d}/{config.EPOCHS} | "
-                f"Train Loss: {train_loss:.4f} | "
+                f"Train Loss: {train_loss:.4f} (QWK: {train_qwk:.4f}) | "
                 f"Val Loss: {val_loss:.4f} | "
                 f"Val Acc: {val_acc:.2%} | Val QWK: {val_qwk:.4f}"
             )
             if val_qwk > best_qwk:
                 best_qwk = val_qwk
+                epochs_without_improvement = 0
                 torch.save(model.state_dict(), ckpt_path)
-                print(f"  -> Saved new best model for {label} (QWK: {best_qwk:.4f}).")
+                print(f"  -> Saved new best model for {label} (Val QWK: {best_qwk:.4f}).")
+            else:
+                epochs_without_improvement += 1
+                if epochs_without_improvement >= patience:
+                    print(f"  -> Early stopping triggered at epoch {epoch} (best Val QWK: {best_qwk:.4f}).")
+                    break
         else:
             print(
                 f"Epoch {epoch:02d}/{config.EPOCHS} | "
@@ -112,12 +139,18 @@ def _train(train_loader, device, ckpt_path, val_loader=None, label="Run"):
     return best_qwk
 
 
-def evaluate_test_ensemble(ckpt_paths, test_loader, device):
+def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18"):
     """Evaluates 1 or more saved checkpoints on test_loader using Horizontal Flip TTA."""
     models_list = []
 
     for path in ckpt_paths:
-        m = OrdinalResNet18(num_classes=config.NUM_CLASSES, freeze_early=False).to(device)
+        m = build_model(
+            backbone=backbone,
+            num_classes=config.NUM_CLASSES,
+            dropout=0.5,
+            freeze_early=False,
+            device=device,
+        )
         m.load_state_dict(torch.load(path, map_location=device))
         m.eval()
         models_list.append(m)
@@ -152,14 +185,10 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device):
         print(cm)
 
 
-def train(use_validation=True, n_splits=5, test_size=0.15):
-    """
-    Switches cleanly between:
-      - use_validation=True  -> 5-Fold Train/Validation + Ensemble Test
-      - use_validation=False -> Direct Train/Test (no validation set)
-    """
+def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
     seed_everything(config.RANDOM_SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using device: {device} | Backbone: {backbone}")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
     ckpt_paths = []
@@ -170,36 +199,40 @@ def train(use_validation=True, n_splits=5, test_size=0.15):
 
         for fold, train_loader, val_loader in folds:
             print(f"\n========== Fold {fold}/{n_splits} ==========")
-            ckpt_path = config.CHECKPOINT_DIR / f"best_ordinal_resnet18_fold{fold}.pth"
+            ckpt_path = config.CHECKPOINT_DIR / f"best_ordinal_{backbone}_fold{fold}.pth"
             best_qwk = _train(
                 train_loader=train_loader,
                 device=device,
                 ckpt_path=ckpt_path,
                 val_loader=val_loader,
                 label=f"Fold {fold}",
+                backbone=backbone,
             )
             fold_qwks.append(best_qwk)
             ckpt_paths.append(ckpt_path)
 
         print(f"\n=== Mean Validation QWK across {n_splits} folds: {np.mean(fold_qwks):.4f} ===")
-        return ckpt_paths, test_loader, device
     else:
         print("\n========== Direct Train-Test Mode (No Validation) ==========")
         train_loader, test_loader = get_train_test_dataloaders(test_size=test_size)
-        ckpt_path = config.CHECKPOINT_DIR / "final_ordinal_resnet18.pth"
+        ckpt_path = config.CHECKPOINT_DIR / f"final_ordinal_{backbone}.pth"
         _train(
             train_loader=train_loader,
             device=device,
             ckpt_path=ckpt_path,
             val_loader=None,
             label="Full Train",
+            backbone=backbone,
         )
         ckpt_paths.append(ckpt_path)
 
-        return ckpt_paths, test_loader, device
+    evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone=backbone)
+    return ckpt_paths, test_loader, device
 
 
 if __name__ == "__main__":
-    # Switch between modes easily:
-    # train(use_validation=True, n_splits=5, test_size=0.15)
-    train(use_validation=False, test_size=0.15)
+    # 1. Run 5-Fold CV with frozen layers 1-3 ResNet-18:
+    train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18")
+
+    # 2. To compare against frozen BiomedCLIP linear probing, uncomment:
+    # train(use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")

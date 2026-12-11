@@ -6,7 +6,7 @@ CSV_PATH = DATA_DIR / "50-001_alisa.csv"
 IMAGES_DIR = DATA_DIR / "50-001"
 CHECKPOINT_DIR = ROOT_DIR / "checkpoints"
 
-CROP_BOX = (144, 58, 513, 427)
+CROP_BOX = (144, 58, 513, 427) 
 IMG_SIZE = 224
 BATCH_SIZE = 16
 NUM_CLASSES = 4      # ERICA stages: 0, 1, 2, 3

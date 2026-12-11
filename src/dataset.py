@@ -1,7 +1,7 @@
 import pandas as pd
 import torch
 from PIL import Image, ImageOps
-from sklearn.model_selection import GroupShuffleSplit, StratifiedGroupKFold
+from sklearn.model_selection import StratifiedGroupKFold
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from src import config
@@ -23,6 +23,8 @@ def load_matched_records():
             row["File"] = scan_id
             row["image_path"] = str(img_path)
             row["subject_id"] = scan_id.split("_")[0]
+            # Use min_stage as well so Class 0 subjects are explicitly stratified
+            row["min_stage"] = min(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
             row["max_stage"] = max(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
             records.append(row)
 
@@ -44,15 +46,31 @@ def expand_hemispheres(df):
     return pd.DataFrame(hemi_records)
 
 
-# Compute z-score on brain foreground pixels only
 class ZScoreNormalize:
+    """Compute z-score on brain foreground pixels only, keeping background at 0."""
+
     def __call__(self, tensor):
         mask = tensor > 0.05
         if mask.any():
             mean = tensor[mask].mean()
             std = tensor[mask].std()
             tensor = (tensor - mean) / (std + 1e-8)
-            tensor[~mask] = 0.0  # Keep background cleanly at 0
+            tensor[~mask] = 0.0
+        return tensor
+
+
+class ForegroundGaussianNoise:
+    """Adds light Gaussian noise only to non-zero brain pixels."""
+
+    def __init__(self, std=0.05, p=0.5):
+        self.std = std
+        self.p = p
+
+    def __call__(self, tensor):
+        if torch.rand(1).item() < self.p:
+            mask = tensor != 0.0
+            noise = torch.randn_like(tensor) * self.std
+            tensor = tensor + noise * mask
         return tensor
 
 
@@ -71,8 +89,6 @@ class BrainHemisphereDataset(Dataset):
         w, h = img.size
         mid_x = w // 2
 
-        # Note: In standard radiological coronal view, image-left is anatomical Right.
-        # Flipping one side horizontally aligns both hemispheres to the exact same orientation.
         if row["side"] == "R":
             hemi_img = img.crop((0, 0, mid_x, h))
         else:
@@ -95,8 +111,11 @@ def get_transforms():
             translate=(0.04, 0.04),
             scale=(0.95, 1.05),
         ),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2),
+        transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0))], p=0.3),
         transforms.ToTensor(),
         ZScoreNormalize(),
+        ForegroundGaussianNoise(std=0.05, p=0.5),
     ])
 
     val_tfms = transforms.Compose([
@@ -107,16 +126,26 @@ def get_transforms():
 
     return train_tfms, val_tfms
 
+
+def _stratified_group_holdout(full_df, test_size=0.15):
+    """Uses StratifiedGroupKFold so Class 0 and Class 1 subjects are represented in Test."""
+    n_splits = max(2, round(1.0 / test_size))
+    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
+    # Stratify on min_stage so Class 0 subjects are evenly distributed
+    train_idx, test_idx = next(
+        sgkf.split(full_df, y=full_df["min_stage"], groups=full_df["subject_id"])
+    )
+    return full_df.iloc[train_idx].reset_index(drop=True), full_df.iloc[test_idx].reset_index(drop=True)
+
+
 def get_train_test_dataloaders(test_size=0.15):
-    """Splits data into Train and Test grouped by subject_id, expanded into hemispheres."""
+    """Splits data into Stratified Train and Test grouped by subject_id."""
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms()
 
-    gss = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=config.RANDOM_SEED)
-    train_idx, test_idx = next(gss.split(full_df, groups=full_df["subject_id"]))
-
-    train_df = expand_hemispheres(full_df.iloc[train_idx])
-    test_df = expand_hemispheres(full_df.iloc[test_idx])
+    raw_train_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
+    train_df = expand_hemispheres(raw_train_df)
+    test_df = expand_hemispheres(raw_test_df)
 
     print(f"Train Hemispheres: {len(train_df)} | Test Hemispheres: {len(test_df)}")
 
@@ -137,11 +166,9 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15):
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms()
 
-    # 1. Hold out final Test set grouped by Subject ID
-    gss_test = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=config.RANDOM_SEED)
-    train_val_idx, test_idx = next(gss_test.split(full_df, groups=full_df["subject_id"]))
-    train_val_df = full_df.iloc[train_val_idx].reset_index(drop=True)
-    test_df = expand_hemispheres(full_df.iloc[test_idx])
+    # 1. Hold out final Test set with StratifiedGroupKFold (prevents 0 support for Class 0)
+    train_val_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
+    test_df = expand_hemispheres(raw_test_df)
 
     test_loader = DataLoader(
         BrainHemisphereDataset(test_df, val_tfms),
@@ -154,7 +181,7 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15):
     folds = []
 
     for fold, (train_idx, val_idx) in enumerate(
-        sgkf.split(train_val_df, y=train_val_df["max_stage"], groups=train_val_df["subject_id"]),
+        sgkf.split(train_val_df, y=train_val_df["min_stage"], groups=train_val_df["subject_id"]),
         start=1,
     ):
         raw_train_df = expand_hemispheres(train_val_df.iloc[train_idx])
