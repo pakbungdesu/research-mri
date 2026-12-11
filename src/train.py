@@ -74,11 +74,13 @@ def _train(
     class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
     criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=class_weights)
 
+    lr = 1e-3 if backbone == "biomedclip" else config.LEARNING_RATE
     optimizer = torch.optim.AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
-        lr=config.LEARNING_RATE,
-        weight_decay=1e-1,
+        lr=lr,
+        weight_decay=1e-2 if backbone == "biomedclip" else 1e-1,
     )
+
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.EPOCHS)
 
     best_qwk = -1.0

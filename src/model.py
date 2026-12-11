@@ -36,8 +36,7 @@ class OrdinalResNet18(nn.Module):
 
 class OrdinalBiomedCLIP(nn.Module):
     """
-    Frozen BiomedCLIP ViT-B/16 image encoder + regularized linear CORAL head.
-    Requires: pip install open_clip_torch
+    Frozen BiomedCLIP ViT-B/16 image encoder + regularized 2-layer CORAL head.
     """
 
     def __init__(self, num_classes=4, dropout=0.5):
@@ -51,19 +50,21 @@ class OrdinalBiomedCLIP(nn.Module):
         for param in self.visual.parameters():
             param.requires_grad = False
 
-        # ViT-B/16 projection output dim for BiomedCLIP is 512
         in_features = 512
-        self.norm = nn.LayerNorm(in_features)
-        self.dropout = nn.Dropout(p=dropout)
-        self.fc = nn.Linear(in_features, 1, bias=False)
-        self.biases = nn.Parameter(torch.tensor([1.5, 0.0, -1.5]))
+        self.head = nn.Sequential(
+            nn.LayerNorm(in_features),
+            nn.Dropout(p=dropout),
+            nn.Linear(in_features, 128),
+            nn.GELU(),
+            nn.Dropout(p=dropout),
+            nn.Linear(128, 1, bias=False),
+        )
+        self.biases = nn.Parameter(torch.tensor([1.0, 0.0, -1.0]))
 
     def forward(self, x):
         with torch.no_grad():
             feat = self.visual(x)
-        feat = self.norm(feat)
-        feat = self.dropout(feat)
-        return self.fc(feat) + self.biases
+        return self.head(feat) + self.biases
 
 
 class CoralOrdinalLoss(nn.Module):
