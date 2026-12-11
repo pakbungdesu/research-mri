@@ -104,6 +104,31 @@ def get_transforms():
 
     return train_tfms, val_tfms
 
+def get_train_test_dataloaders(test_size=0.15):
+    """Splits data into Train and Test grouped by subject_id, expanded into hemispheres."""
+    full_df = load_matched_records()
+    train_tfms, val_tfms = get_transforms()
+
+    gss = GroupShuffleSplit(n_splits=1, test_size=test_size, random_state=config.RANDOM_SEED)
+    train_idx, test_idx = next(gss.split(full_df, groups=full_df["subject_id"]))
+
+    train_df = expand_hemispheres(full_df.iloc[train_idx])
+    test_df = expand_hemispheres(full_df.iloc[test_idx])
+
+    print(f"Train Hemispheres: {len(train_df)} | Test Hemispheres: {len(test_df)}")
+
+    train_loader = DataLoader(
+        BrainHemisphereDataset(train_df, train_tfms),
+        batch_size=config.BATCH_SIZE,
+        shuffle=True,
+    )
+    test_loader = DataLoader(
+        BrainHemisphereDataset(test_df, val_tfms),
+        batch_size=config.BATCH_SIZE,
+        shuffle=False,
+    )
+    return train_loader, test_loader
+
 
 def get_kfold_dataloaders(n_splits=5, test_size=0.15):
     full_df = load_matched_records()
