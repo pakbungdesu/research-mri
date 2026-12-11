@@ -1,7 +1,7 @@
 import random
 import numpy as np
 import torch
-from sklearn.metrics import classification_report, cohen_kappa_score
+from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix
 from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
 from src.model import CoralOrdinalLoss, OrdinalResNet18, logits_to_predictions
@@ -117,7 +117,7 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device):
     models_list = []
 
     for path in ckpt_paths:
-        m = OrdinalResNet18(num_classes=config.NUM_CLASSES).to(device)
+        m = OrdinalResNet18(num_classes=config.NUM_CLASSES, freeze_early=False).to(device)
         m.load_state_dict(torch.load(path, map_location=device))
         m.eval()
         models_list.append(m)
@@ -144,8 +144,12 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device):
         y_true = results[side]["targets"]
         y_pred = results[side]["preds"]
         qwk = cohen_kappa_score(y_true, y_pred, weights="quadratic")
+        cm = confusion_matrix(y_true, y_pred, labels=[0, 1, 2, 3])
+
         print(f"\n=== {name} Test Report (QWK: {qwk:.4f}) ===")
         print(classification_report(y_true, y_pred, digits=4, zero_division=0))
+        print(f"{name} Raw Confusion Matrix (rows=True, cols=Pred):")
+        print(cm)
 
 
 def train(use_validation=True, n_splits=5, test_size=0.15):
