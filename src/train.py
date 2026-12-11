@@ -110,9 +110,8 @@ def _train(
             val_loss, val_acc, val_qwk = evaluate(model, val_loader, criterion, device)
             print(
                 f"Epoch {epoch:02d}/{config.EPOCHS} | "
-                f"Train Loss: {train_loss:.4f} (QWK: {train_qwk:.4f}) | "
-                f"Val Loss: {val_loss:.4f} | "
-                f"Val Acc: {val_acc:.2%} | Val QWK: {val_qwk:.4f}"
+                f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2%} | Train QWK: {train_qwk:.4f} | "
+                f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.2%} | Val QWK: {val_qwk:.4f}"
             )
             if val_qwk > best_qwk:
                 best_qwk = val_qwk
