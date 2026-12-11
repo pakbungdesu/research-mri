@@ -226,7 +226,6 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
         )
         ckpt_paths.append(ckpt_path)
 
-    evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone=backbone)
     return ckpt_paths, test_loader, device
 
 
