@@ -178,6 +178,7 @@ def train(use_validation=True, n_splits=5, test_size=0.15):
             ckpt_paths.append(ckpt_path)
 
         print(f"\n=== Mean Validation QWK across {n_splits} folds: {np.mean(fold_qwks):.4f} ===")
+        return ckpt_paths, test_loader, device
     else:
         print("\n========== Direct Train-Test Mode (No Validation) ==========")
         train_loader, test_loader = get_train_test_dataloaders(test_size=test_size)
@@ -191,7 +192,7 @@ def train(use_validation=True, n_splits=5, test_size=0.15):
         )
         ckpt_paths.append(ckpt_path)
 
-    return ckpt_paths, test_loader, device
+        return ckpt_paths, test_loader, device
 
 
 if __name__ == "__main__":
