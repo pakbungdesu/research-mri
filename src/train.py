@@ -1,6 +1,7 @@
 import random
 import numpy as np
 import torch
+from scipy.optimize import minimize
 from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix
 from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
@@ -31,6 +32,48 @@ def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
+def compute_threshold_pos_weights(train_loader, num_classes, device, smooth_power=0.5):
+    """
+    Computes smoothed negative-to-positive ratios for each binary threshold (y > k).
+    Prevents threshold 0 (y > 0) from collapsing into always predicting > 0.
+    """
+    labels = train_loader.dataset.df["label"].values
+    pos_weights = []
+    for k in range(num_classes - 1):
+        pos = float(np.sum(labels > k))
+        neg = float(np.sum(labels <= k))
+        ratio = max(neg, 1.0) / max(pos, 1.0)
+        pos_weights.append(ratio ** smooth_power)
+    return torch.tensor(pos_weights, dtype=torch.float32, device=device)
+
+
+def optimize_ordinal_thresholds(probs_np, targets_np):
+    """
+    Finds optimal cutoffs [t0, t1, t2] on continuous expected score sum_k P(y > k)
+    to maximize a blend of QWK and Accuracy on out-of-fold validation predictions.
+    """
+    scores = probs_np.sum(axis=1)
+    best_thresholds = np.array([0.5, 1.5, 2.5], dtype=np.float64)
+
+    def objective(thresh):
+        if not (0.05 < thresh[0] < thresh[1] < thresh[2] < 2.95):
+            return 10.0
+        preds = np.digitize(scores, thresh)
+        qwk = cohen_kappa_score(targets_np, preds, weights="quadratic")
+        acc = np.mean(preds == targets_np)
+        return -(0.7 * qwk + 0.3 * acc)
+
+    res = minimize(
+        objective,
+        x0=best_thresholds,
+        method="Nelder-Mead",
+        options={"maxiter": 600, "xatol": 1e-3, "fatol": 1e-4},
+    )
+    if res.success or res.fun < objective(best_thresholds):
+        best_thresholds = res.x
+    return best_thresholds
+
+
 def build_model(backbone, num_classes, dropout, freeze_early, device):
     if backbone == "biomedclip":
         return OrdinalBiomedCLIP(num_classes=num_classes, dropout=dropout).to(device)
@@ -45,10 +88,10 @@ def build_model(backbone, num_classes, dropout, freeze_early, device):
     ).to(device)
 
 
-def evaluate(model, loader, criterion, device):
+def evaluate(model, loader, criterion, device, return_probs=False):
     model.eval()
     total_loss = 0.0
-    all_preds, all_targets = [], []
+    all_preds, all_targets, all_probs = [], [], []
 
     with torch.no_grad():
         for imgs, targets, _, _ in loader:
@@ -57,13 +100,19 @@ def evaluate(model, loader, criterion, device):
             loss = criterion(logits, targets)
             total_loss += loss.item() * imgs.size(0)
 
+            probs = torch.sigmoid(logits)
             preds = logits_to_predictions(logits)
             all_preds.extend(preds.cpu().numpy())
             all_targets.extend(targets.cpu().numpy())
+            if return_probs:
+                all_probs.append(probs.cpu().numpy())
 
     avg_loss = total_loss / len(loader.dataset)
     acc = np.mean(np.array(all_preds) == np.array(all_targets))
     qwk = cohen_kappa_score(all_targets, all_preds, weights="quadratic")
+
+    if return_probs:
+        return avg_loss, acc, qwk, np.vstack(all_probs), np.array(all_targets)
     return avg_loss, acc, qwk
 
 
@@ -76,15 +125,21 @@ def _train(
     backbone="radimagenet_resnet50",
     patience=8,
 ):
+    dropout_rate = 0.25 if backbone == "biomedclip" else 0.3
     model = build_model(
         backbone=backbone,
         num_classes=config.NUM_CLASSES,
-        dropout=0.5,
+        dropout=dropout_rate,
         freeze_early=True,
         device=device,
     )
-    class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device)
-    criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES, class_weights=class_weights)
+    class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
+    pos_weights = compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
+    criterion = CoralOrdinalLoss(
+        num_classes=config.NUM_CLASSES,
+        class_weights=class_weights,
+        pos_weights=pos_weights,
+    )
 
     if backbone == "biomedclip":
         vit_params = [p for p in model.visual.parameters() if p.requires_grad]
@@ -108,10 +163,21 @@ def _train(
         optimizer = torch.optim.AdamW(
             filter(lambda p: p.requires_grad, model.parameters()),
             lr=config.LEARNING_RATE,
-            weight_decay=1e-1,
+            weight_decay=1e-2,
         )
 
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.EPOCHS)
+    warmup_epochs = min(3, max(1, config.EPOCHS // 10))
+    warmup_scheduler = torch.optim.lr_scheduler.LinearLR(
+        optimizer, start_factor=0.2, total_iters=warmup_epochs
+    )
+    cosine_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, config.EPOCHS - warmup_epochs)
+    )
+    scheduler = torch.optim.lr_scheduler.SequentialLR(
+        optimizer,
+        schedulers=[warmup_scheduler, cosine_scheduler],
+        milestones=[warmup_epochs],
+    )
 
     best_qwk = -1.0
     epochs_without_improvement = 0
@@ -127,6 +193,7 @@ def _train(
             logits = model(imgs)
             loss = criterion(logits, targets)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
             optimizer.step()
 
             train_loss += loss.item() * imgs.size(0)
@@ -165,22 +232,33 @@ def _train(
     if val_loader is None:
         torch.save(model.state_dict(), ckpt_path)
         print(f"  -> Saved final model to {ckpt_path}")
-        return train_qwk
+        return train_qwk, None, None
 
-    return best_qwk
+    # Load best fold checkpoint and collect out-of-fold validation probabilities
+    model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
+    _, _, _, val_probs, val_targets = evaluate(
+        model, val_loader, criterion, device, return_probs=True
+    )
+    return best_qwk, val_probs, val_targets
 
 
 def evaluate_test_ensemble(
-    ckpt_paths, test_loader, device, backbone="radimagenet_resnet50", use_flip_tta=False
+    ckpt_paths,
+    test_loader,
+    device,
+    backbone="radimagenet_resnet50",
+    use_flip_tta=False,
+    thresholds=None,
 ):
-    """Evaluates 1 or more saved checkpoints on test_loader."""
+    """Evaluates 1 or more saved checkpoints on test_loader using optional tuned thresholds."""
     models_list = []
+    dropout_rate = 0.25 if backbone == "biomedclip" else 0.3
 
     for path in ckpt_paths:
         m = build_model(
             backbone=backbone,
             num_classes=config.NUM_CLASSES,
-            dropout=0.5,
+            dropout=dropout_rate,
             freeze_early=False,
             device=device,
         )
@@ -200,7 +278,12 @@ def evaluate_test_ensemble(
                 probs_flip = sum(torch.sigmoid(m(imgs_flipped)) for m in models_list) / len(models_list)
                 avg_probs = 0.5 * (avg_probs + probs_flip)
 
-            preds = (avg_probs > 0.5).sum(dim=1).cpu().numpy()
+            if thresholds is not None:
+                scores = avg_probs.sum(dim=1).cpu().numpy()
+                preds = np.digitize(scores, thresholds)
+            else:
+                preds = (avg_probs > 0.5).sum(dim=1).cpu().numpy()
+
             targets_np = targets.numpy()
 
             for p, t, s in zip(preds, targets_np, sides):
@@ -219,24 +302,32 @@ def evaluate_test_ensemble(
         print(cm)
 
 
-def train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet_resnet50"):
+def train(
+    use_validation=True,
+    n_splits=5,
+    test_size=0.15,
+    backbone="radimagenet_resnet50",
+    tune_thresholds=True,
+):
     seed_everything(config.RANDOM_SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device} | Backbone: {backbone}")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
     ckpt_paths = []
+    optimal_thresholds = None
 
     if use_validation:
         folds, test_loader = get_kfold_dataloaders(
             n_splits=n_splits, test_size=test_size, backbone=backbone
         )
         fold_qwks = []
+        oof_probs_list, oof_targets_list = [], []
 
         for fold, train_loader, val_loader in folds:
             print(f"\n========== Fold {fold}/{n_splits} ==========")
             ckpt_path = config.CHECKPOINT_DIR / f"best_ordinal_{backbone}_fold{fold}.pth"
-            best_qwk = _train(
+            best_qwk, val_probs, val_targets = _train(
                 train_loader=train_loader,
                 device=device,
                 ckpt_path=ckpt_path,
@@ -246,8 +337,22 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet
             )
             fold_qwks.append(best_qwk)
             ckpt_paths.append(ckpt_path)
+            oof_probs_list.append(val_probs)
+            oof_targets_list.append(val_targets)
 
         print(f"\n=== Mean Validation QWK across {n_splits} folds: {np.mean(fold_qwks):.4f} ===")
+
+        if tune_thresholds and oof_probs_list:
+            oof_probs = np.vstack(oof_probs_list)
+            oof_targets = np.concatenate(oof_targets_list)
+            optimal_thresholds = optimize_ordinal_thresholds(oof_probs, oof_targets)
+            oof_preds = np.digitize(oof_probs.sum(axis=1), optimal_thresholds)
+            tuned_qwk = cohen_kappa_score(oof_targets, oof_preds, weights="quadratic")
+            tuned_acc = np.mean(oof_preds == oof_targets)
+            print(
+                f"=== OOF Tuned Thresholds: {np.round(optimal_thresholds, 4).tolist()} "
+                f"| OOF Acc: {tuned_acc:.2%} | OOF QWK: {tuned_qwk:.4f} ==="
+            )
     else:
         print("\n========== Direct Train-Test Mode (No Validation) ==========")
         train_loader, test_loader = get_train_test_dataloaders(test_size=test_size, backbone=backbone)
@@ -262,7 +367,14 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet
         )
         ckpt_paths.append(ckpt_path)
 
-    return ckpt_paths, test_loader, device
+    evaluate_test_ensemble(
+        ckpt_paths=ckpt_paths,
+        test_loader=test_loader,
+        device=device,
+        backbone=backbone,
+        thresholds=optimal_thresholds,
+    )
+    return ckpt_paths, test_loader, device, optimal_thresholds
 
 
 if __name__ == "__main__":
