@@ -374,7 +374,6 @@ def train(
         backbone=backbone,
         thresholds=optimal_thresholds,
     )
-    return ckpt_paths, test_loader, device, optimal_thresholds
 
 
 if __name__ == "__main__":
