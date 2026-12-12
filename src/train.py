@@ -4,7 +4,13 @@ import torch
 from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix
 from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
-from src.model import CoralOrdinalLoss, OrdinalBiomedCLIP, OrdinalResNet18, logits_to_predictions
+from src.model import (
+    CoralOrdinalLoss,
+    OrdinalBiomedCLIP,
+    OrdinalRadImageNetResNet50,
+    OrdinalResNet18,
+    logits_to_predictions,
+)
 
 
 def seed_everything(seed=42):
@@ -28,6 +34,12 @@ def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
 def build_model(backbone, num_classes, dropout, freeze_early, device):
     if backbone == "biomedclip":
         return OrdinalBiomedCLIP(num_classes=num_classes, dropout=dropout).to(device)
+    if backbone == "radimagenet_resnet50":
+        return OrdinalRadImageNetResNet50(
+            num_classes=num_classes,
+            dropout=dropout,
+            freeze_early=freeze_early,
+        ).to(device)
     return OrdinalResNet18(
         num_classes=num_classes, dropout=dropout, freeze_early=freeze_early
     ).to(device)
@@ -61,7 +73,7 @@ def _train(
     ckpt_path,
     val_loader=None,
     label="Run",
-    backbone="resnet18",
+    backbone="radimagenet_resnet50",
     patience=8,
 ):
     model = build_model(
@@ -80,6 +92,15 @@ def _train(
         optimizer = torch.optim.AdamW(
             [
                 {"params": vit_params, "lr": 1e-5, "weight_decay": 1e-2},
+                {"params": head_params, "lr": 5e-4, "weight_decay": 1e-2},
+            ]
+        )
+    elif backbone == "radimagenet_resnet50":
+        backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
+        head_params = list(model.fc.parameters()) + [model.biases]
+        optimizer = torch.optim.AdamW(
+            [
+                {"params": backbone_params, "lr": 1e-4, "weight_decay": 1e-2},
                 {"params": head_params, "lr": 5e-4, "weight_decay": 1e-2},
             ]
         )
@@ -149,7 +170,9 @@ def _train(
     return best_qwk
 
 
-def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18", use_flip_tta=False):
+def evaluate_test_ensemble(
+    ckpt_paths, test_loader, device, backbone="radimagenet_resnet50", use_flip_tta=False
+):
     """Evaluates 1 or more saved checkpoints on test_loader."""
     models_list = []
 
@@ -196,7 +219,7 @@ def evaluate_test_ensemble(ckpt_paths, test_loader, device, backbone="resnet18",
         print(cm)
 
 
-def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
+def train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet_resnet50"):
     seed_everything(config.RANDOM_SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device} | Backbone: {backbone}")
@@ -243,8 +266,8 @@ def train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18"):
 
 
 if __name__ == "__main__":
-    # 1. Run 5-Fold CV with frozen layers 1-3 ResNet-18:
-    train(use_validation=True, n_splits=5, test_size=0.15, backbone="resnet18")
+    # 1. Run 5-Fold CV with RadImageNet-pretrained ResNet-50:
+    train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet_resnet50")
 
-    # 2. To compare against frozen BiomedCLIP linear probing, uncomment:
+    # 2. To compare against BiomedCLIP, uncomment:
     # train(use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")
