@@ -23,11 +23,23 @@ def load_matched_records():
             row["File"] = scan_id
             row["image_path"] = str(img_path)
             row["subject_id"] = scan_id.split("_")[0]
-            row["min_stage"] = min(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
-            row["max_stage"] = max(int(row["ERICA_RIGHT"]), int(row["ERICA_LEFT"]))
+            r_stage = int(row["ERICA_RIGHT"])
+            l_stage = int(row["ERICA_LEFT"])
+            row["min_stage"] = min(r_stage, l_stage)
+            row["max_stage"] = max(r_stage, l_stage)
+            # Composite stratification key to balance both hemispheres across splits
+            row["strat_key"] = f"{row['min_stage']}_{row['max_stage']}"
             records.append(row)
 
-    return pd.DataFrame(records)
+    full_df = pd.DataFrame(records)
+    # Fallback to min_stage for any rare strat_key with fewer than 5 occurrences
+    if not full_df.empty:
+        key_counts = full_df["strat_key"].value_counts()
+        rare_keys = key_counts[key_counts < 5].index
+        full_df.loc[full_df["strat_key"].isin(rare_keys), "strat_key"] = (
+            full_df.loc[full_df["strat_key"].isin(rare_keys), "min_stage"].astype(str)
+        )
+    return full_df
 
 
 def expand_hemispheres(df):
@@ -55,17 +67,35 @@ class ZScoreNormalize:
 
 
 class ForegroundGaussianNoise:
-    """Adds light Gaussian noise only to non-zero brain pixels."""
+    """
+    Adds light Gaussian noise only to non-zero brain pixels.
+    Designed to run on [0, 1] tensors BEFORE channel normalization.
+    """
 
-    def __init__(self, std=0.05, p=0.5):
+    def __init__(self, std=0.02, p=0.5):
         self.std = std
         self.p = p
 
     def __call__(self, tensor):
         if torch.rand(1).item() < self.p:
-            mask = tensor > (tensor.min() + 1e-4)
+            mask = tensor > 0.05
             noise = torch.randn_like(tensor) * self.std
-            tensor = tensor + noise * mask
+            tensor = torch.clamp(tensor + noise * mask, 0.0, 1.0)
+        return tensor
+
+
+class RandomGamma:
+    """Mild non-linear gamma contrast adjustment on [0, 1] brain foreground."""
+
+    def __init__(self, gamma_range=(0.85, 1.15), p=0.5):
+        self.gamma_range = gamma_range
+        self.p = p
+
+    def __call__(self, tensor):
+        if torch.rand(1).item() < self.p:
+            gamma = torch.empty(1).uniform_(*self.gamma_range).item()
+            tensor = torch.pow(tensor.clamp(min=1e-6), gamma)
+            tensor[tensor <= 1e-5] = 0.0
         return tensor
 
 
@@ -96,7 +126,7 @@ class BrainHemisphereDataset(Dataset):
         return hemi_img, label, row["side"], row["File"]
 
 
-def get_transforms(backbone="resnet18"):
+def get_transforms(backbone="radimagenet_resnet50"):
     target_size = (config.IMG_SIZE, config.IMG_SIZE)
 
     if backbone == "biomedclip":
@@ -105,9 +135,17 @@ def get_transforms(backbone="resnet18"):
             mean=(0.48145466, 0.4578275, 0.40821073),
             std=(0.26862954, 0.26130258, 0.27577711),
         )
+    elif backbone == "radimagenet_resnet50":
+        # Official RadImageNet preprocessing uses BGR images scaled to [-1, 1].
+        norm_step = transforms.Compose([
+            transforms.Lambda(lambda tensor: tensor[[2, 1, 0]]),
+            transforms.Normalize(mean=(0.5, 0.5, 0.5), std=(0.5, 0.5, 0.5)),
+        ])
     else:
         norm_step = ZScoreNormalize()
 
+    # ForegroundGaussianNoise and RandomGamma are applied BEFORE norm_step
+    # while background pixels are strictly ~0.0 in [0, 1] range.
     train_tfms = transforms.Compose([
         transforms.Resize(target_size),
         transforms.RandomAffine(
@@ -115,11 +153,11 @@ def get_transforms(backbone="resnet18"):
             translate=(0.04, 0.04),
             scale=(0.95, 1.05),
         ),
-        transforms.ColorJitter(brightness=0.2, contrast=0.2),
-        transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.0))], p=0.3),
+        transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 0.8))], p=0.25),
         transforms.ToTensor(),
+        RandomGamma(gamma_range=(0.85, 1.15), p=0.5),
+        ForegroundGaussianNoise(std=0.02, p=0.5),
         norm_step,
-        ForegroundGaussianNoise(std=0.03, p=0.5),
     ])
 
     val_tfms = transforms.Compose([
@@ -134,13 +172,14 @@ def get_transforms(backbone="resnet18"):
 def _stratified_group_holdout(full_df, test_size=0.15):
     n_splits = max(2, round(1.0 / test_size))
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
+    strat_col = "strat_key" if "strat_key" in full_df.columns else "min_stage"
     train_idx, test_idx = next(
-        sgkf.split(full_df, y=full_df["min_stage"], groups=full_df["subject_id"])
+        sgkf.split(full_df, y=full_df[strat_col], groups=full_df["subject_id"])
     )
     return full_df.iloc[train_idx].reset_index(drop=True), full_df.iloc[test_idx].reset_index(drop=True)
 
 
-def get_train_test_dataloaders(test_size=0.15, backbone="resnet18"):
+def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50"):
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
@@ -163,7 +202,7 @@ def get_train_test_dataloaders(test_size=0.15, backbone="resnet18"):
     return train_loader, test_loader
 
 
-def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="resnet18"):
+def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resnet50"):
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
@@ -177,10 +216,11 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="resnet18"):
     )
 
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
+    strat_col = "strat_key" if "strat_key" in train_val_df.columns else "min_stage"
     folds = []
 
     for fold, (train_idx, val_idx) in enumerate(
-        sgkf.split(train_val_df, y=train_val_df["min_stage"], groups=train_val_df["subject_id"]),
+        sgkf.split(train_val_df, y=train_val_df[strat_col], groups=train_val_df["subject_id"]),
         start=1,
     ):
         raw_train_df = expand_hemispheres(train_val_df.iloc[train_idx])
