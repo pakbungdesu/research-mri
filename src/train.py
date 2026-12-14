@@ -372,74 +372,7 @@ def train(
     return ckpt_paths, optimal_thresholds, test_loader
 
 
-
-def re_evaluate_saved_folds(device, backbone="biomedclip", acc_weight=0.55):
-    folds, test_loader = get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone=backbone)
-    ckpt_paths = [config.CHECKPOINT_DIR / f"best_ordinal_{backbone}_fold{i}.pth" for i in range(1, 6)]
-
-    oof_probs_list, oof_targets_list = [], []
-    dropout_rate = 0.25 if backbone == "biomedclip" else 0.3
-    dummy_criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES)
-
-    for (fold, _, val_loader), path in zip(folds, ckpt_paths):
-        m = build_model(backbone, config.NUM_CLASSES, dropout_rate, freeze_early=False, device=device)
-        m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
-        _, _, _, val_probs, val_targets = _evaluate(m, val_loader, dummy_criterion, device, return_probs=True)
-        oof_probs_list.append(val_probs)
-        oof_targets_list.append(val_targets)
-
-    oof_probs = np.vstack(oof_probs_list)
-    oof_targets = np.concatenate(oof_targets_list)
-    scores = oof_probs.sum(axis=1)
-
-    # Grid + Nelder-Mead search with stronger Accuracy weight to stop Class 2 -> Class 1 leakage
-    def objective(thresh):
-        # Keep t0, t1, t2 in safe anatomical ranges so no class is ever zeroed out
-        if not (0.35 <= thresh[0] <= 0.60 and 1.35 <= thresh[1] <= 1.48 and 2.15 <= thresh[2] <= 2.40):
-            return 10.0
-        preds = np.digitize(scores, thresh)
-        qwk = cohen_kappa_score(oof_targets, preds, weights="quadratic")
-        acc = np.mean(preds == oof_targets)
-        macro_f1 = f1_score(oof_targets, preds, average="macro", zero_division=0)
-        # Blend 40% QWK + 35% Accuracy + 25% Macro-F1 (protects minority Classes 0 & 3)
-        return -(0.40 * qwk + 0.35 * acc + 0.25 * macro_f1)
-
-    best_x, best_val = [0.5, 1.35, 2.3], 10.0
-    # Boundary between Class 0 and Class 1: 0.35 to 0.75, Step: 0.05, Values: 9
-    for t0 in np.linspace(0.35, 0.75, 9):
-        # Boundary between Class 1 and Class 2: 1.15 to 1.50, Step: 0.05, Values: 8
-        for t1 in np.linspace(1.15, 1.50, 15):
-            # Boundary between Class 2 and Class 3: 2.10 to 2.55, Step: 0.05, Values: 10
-            for t2 in np.linspace(2.10, 2.55, 10):
-                val = objective([t0, t1, t2])
-                # Lower (better) negative score than best_val, it saves that combination into best_x
-                if val < best_val:
-                    best_val, best_x = val, [t0, t1, t2]
-
-    res = minimize(objective, x0=best_x, method="Nelder-Mead")
-    tuned_thresh = res.x if res.fun < best_val else np.array(best_x)
-
-    oof_preds = np.digitize(scores, tuned_thresh)
-    print(
-        f"\n[{backbone}] New Balanced Thresholds: {np.round(tuned_thresh, 4).tolist()} "
-        f"| OOF Acc: {np.mean(oof_preds == oof_targets):.2%} "
-        f"| OOF QWK: {cohen_kappa_score(oof_targets, oof_preds, weights='quadratic'):.4f}"
-    )
-
-    evaluate_test_ensemble(
-        ckpt_paths=ckpt_paths,
-        test_loader=test_loader,
-        device=device,
-        backbone=backbone,
-        use_flip_tta=True,
-        thresholds=tuned_thresh,
-    )
-    return tuned_thresh
-
-
-
 if __name__ == "__main__":
-    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # 1. Run 5-Fold CV with RadImageNet-pretrained ResNet-50:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -447,13 +380,9 @@ if __name__ == "__main__":
                                                          test_size=0.15, backbone="radimagenet_resnet50")
 
     # 2. To compare against BiomedCLIP, uncomment:
-    # train(device, use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")
+    # ckpt_paths, optimal_thresholds, test_loader = train(device, use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")
 
-    # Re-evaluate BiomedCLIP and ResNet-50 with balanced thresholds + Flip TTA (no retraining needed!)
-    # re_evaluate_saved_folds(device, "biomedclip", acc_weight=0.55)
-    # re_evaluate_saved_folds(device, "radimagenet_resnet50", acc_weight=0.55)
-
-    # tuned_thresh = evaluate_test_ensemble(
+    # evaluate_test_ensemble(
     #     ckpt_paths=ckpt_paths,
     #     test_loader=test_loader,
     #     device=device,
