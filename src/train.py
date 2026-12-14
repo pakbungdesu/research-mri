@@ -14,14 +14,14 @@ from src.model import (
 )
 
 
-def seed_everything(seed=42):
+def _seed_everything(seed=42):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
 
-def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
+def _compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     labels = train_loader.dataset.df["label"].values
     counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
     counts = np.maximum(counts, 1.0)
@@ -32,7 +32,7 @@ def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
-def compute_threshold_pos_weights(train_loader, num_classes, device, smooth_power=0.5):
+def _compute_threshold_pos_weights(train_loader, num_classes, device, smooth_power=0.5):
     """
     Computes smoothed negative-to-positive ratios for each binary threshold (y > k).
     Prevents threshold 0 (y > 0) from collapsing into always predicting > 0.
@@ -133,8 +133,8 @@ def _train(
         freeze_early=True,
         device=device,
     )
-    class_weights = compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
-    pos_weights = compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
+    class_weights = _compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
+    pos_weights = _compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
     criterion = CoralOrdinalLoss(
         num_classes=config.NUM_CLASSES,
         class_weights=class_weights,
@@ -310,7 +310,7 @@ def train(
     backbone="radimagenet_resnet50",
     tune_thresholds=True,
 ):
-    seed_everything(config.RANDOM_SEED)
+    _seed_everything(config.RANDOM_SEED)
     print(f"Using device: {device} | Backbone: {backbone}")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
