@@ -47,7 +47,7 @@ def _compute_threshold_pos_weights(train_loader, num_classes, device, smooth_pow
     return torch.tensor(pos_weights, dtype=torch.float32, device=device)
 
 
-def optimize_ordinal_thresholds(probs_np, targets_np):
+def _optimize_ordinal_thresholds(probs_np, targets_np):
     """
     Finds optimal cutoffs [t0, t1, t2] on continuous expected score sum_k P(y > k)
     to maximize a blend of QWK and Accuracy on out-of-fold validation predictions.
@@ -133,11 +133,11 @@ def _train(
         freeze_early=True,
         device=device,
     )
-    class_weights = _compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
+    # class_weights = _compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
     pos_weights = _compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
     criterion = CoralOrdinalLoss(
         num_classes=config.NUM_CLASSES,
-        class_weights=class_weights,
+        class_weights=None,
         pos_weights=pos_weights,
     )
 
@@ -345,7 +345,7 @@ def train(
         if tune_thresholds and oof_probs_list:
             oof_probs = np.vstack(oof_probs_list)
             oof_targets = np.concatenate(oof_targets_list)
-            optimal_thresholds = optimize_ordinal_thresholds(oof_probs, oof_targets)
+            optimal_thresholds = _optimize_ordinal_thresholds(oof_probs, oof_targets)
             oof_preds = np.digitize(oof_probs.sum(axis=1), optimal_thresholds)
             tuned_qwk = cohen_kappa_score(oof_targets, oof_preds, weights="quadratic")
             tuned_acc = np.mean(oof_preds == oof_targets)
