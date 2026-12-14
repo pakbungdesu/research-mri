@@ -5,7 +5,6 @@ medical-imaging dataset that includes CT, MRI, and ultrasound images. The
 official PyTorch weights are distributed separately from this repository:
 
 ## Version 1.0: 12/12/2026
-**Summary of Key Code Improvements (compare to Demo)**
 
 | File | Key Improvements Applied |
 |---|---|
