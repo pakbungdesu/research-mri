@@ -53,6 +53,33 @@ def expand_hemispheres(df):
     return pd.DataFrame(hemi_records)
 
 
+def oversample_to_max_class(df, seed=42):
+    """
+    Oversamples minority classes in the training DataFrame so every class
+    has the exact same number of samples as the largest class.
+    """
+    class_counts = df["label"].value_counts()
+    max_count = class_counts.max()
+
+    balanced_parts = []
+    for label_val, group_df in df.groupby("label"):
+        n_missing = max_count - len(group_df)
+        if n_missing > 0:
+            # Keep all original rows + sample the remaining difference with replacement
+            extra_rows = group_df.sample(n=n_missing, replace=True, random_state=seed + int(label_val))
+            balanced_parts.append(pd.concat([group_df, extra_rows], ignore_index=True))
+        else:
+            balanced_parts.append(group_df)
+
+    # Combine and shuffle rows
+    balanced_df = (
+        pd.concat(balanced_parts, ignore_index=True)
+        .sample(frac=1.0, random_state=seed)
+        .reset_index(drop=True)
+    )
+    return balanced_df
+
+
 class ZScoreNormalize:
     """Compute z-score on brain foreground pixels only, keeping background at 0."""
 
