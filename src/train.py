@@ -2,7 +2,7 @@ import random
 import numpy as np
 import torch
 from scipy.optimize import minimize
-from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix
+from sklearn.metrics import classification_report, cohen_kappa_score, confusion_matrix, f1_score
 from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
 from src.model import (
@@ -394,14 +394,15 @@ def re_evaluate_saved_folds(device, backbone="biomedclip", acc_weight=0.55):
 
     # Grid + Nelder-Mead search with stronger Accuracy weight to stop Class 2 -> Class 1 leakage
     def objective(thresh):
-        if not (0.1 < thresh[0] < thresh[1] < thresh[2] < 2.9):
+        # Keep t0, t1, t2 in safe anatomical ranges so no class is ever zeroed out
+        if not (0.35 <= thresh[0] <= 0.60 and 1.35 <= thresh[1] <= 1.48 and 2.15 <= thresh[2] <= 2.40):
             return 10.0
         preds = np.digitize(scores, thresh)
         qwk = cohen_kappa_score(oof_targets, preds, weights="quadratic")
         acc = np.mean(preds == oof_targets)
-        # Putting - in front flips the number line upside down, turning our score (where bigger is better)
-        #  into a loss (where smaller/more negative is better)
-        return -((1.0 - acc_weight) * qwk + acc_weight * acc)
+        macro_f1 = f1_score(oof_targets, preds, average="macro", zero_division=0)
+        # Blend 40% QWK + 35% Accuracy + 25% Macro-F1 (protects minority Classes 0 & 3)
+        return -(0.40 * qwk + 0.35 * acc + 0.25 * macro_f1)
 
     best_x, best_val = [0.5, 1.35, 2.3], 10.0
     # Boundary between Class 0 and Class 1: 0.35 to 0.75, Step: 0.05, Values: 9
