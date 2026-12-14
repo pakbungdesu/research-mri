@@ -206,13 +206,19 @@ def _stratified_group_holdout(full_df, test_size=0.15):
     return full_df.iloc[train_idx].reset_index(drop=True), full_df.iloc[test_idx].reset_index(drop=True)
 
 
-def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50"):
+def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50", oversample=True):
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
     raw_train_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
     train_df = expand_hemispheres(raw_train_df)
     test_df = expand_hemispheres(raw_test_df)
+
+    if oversample:
+        before_counts = train_df["label"].value_counts().sort_index().to_dict()
+        train_df = oversample_to_max_class(train_df, seed=config.RANDOM_SEED)
+        after_counts = train_df["label"].value_counts().sort_index().to_dict()
+        print(f"Oversampled Train Class Counts: {before_counts} -> {after_counts}")
 
     print(f"Train Hemispheres: {len(train_df)} | Test Hemispheres: {len(test_df)}")
 
@@ -229,7 +235,7 @@ def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50"):
     return train_loader, test_loader
 
 
-def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resnet50"):
+def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resnet50", oversample=True):
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
@@ -253,7 +259,18 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resn
         raw_train_df = expand_hemispheres(train_val_df.iloc[train_idx])
         val_df = expand_hemispheres(train_val_df.iloc[val_idx])
 
-        print(f"Fold {fold}: Train Hemispheres={len(raw_train_df)} | Val Hemispheres={len(val_df)}")
+        if oversample:
+            before_counts = raw_train_df["label"].value_counts().sort_index().to_dict()
+            raw_train_df = oversample_to_max_class(
+                raw_train_df, seed=config.RANDOM_SEED + fold
+            )
+            after_counts = raw_train_df["label"].value_counts().sort_index().to_dict()
+            print(
+                f"Fold {fold}: Oversampled Train {before_counts} -> {after_counts} "
+                f"(Total={len(raw_train_df)}) | Val Hemispheres={len(val_df)}"
+            )
+        else:
+            print(f"Fold {fold}: Train Hemispheres={len(raw_train_df)} | Val Hemispheres={len(val_df)}")
 
         train_loader = DataLoader(
             BrainHemisphereDataset(raw_train_df, train_tfms),
