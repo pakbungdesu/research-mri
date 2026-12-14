@@ -88,7 +88,7 @@ def build_model(backbone, num_classes, dropout, freeze_early, device):
     ).to(device)
 
 
-def evaluate(model, loader, criterion, device, return_probs=False):
+def _evaluate(model, loader, criterion, device, return_probs=False):
     model.eval()
     total_loss = 0.0
     all_preds, all_targets, all_probs = [], [], []
@@ -206,7 +206,7 @@ def _train(
         train_qwk = cohen_kappa_score(train_targets, train_preds, weights="quadratic")
 
         if val_loader is not None:
-            val_loss, val_acc, val_qwk = evaluate(model, val_loader, criterion, device)
+            val_loss, val_acc, val_qwk = _evaluate(model, val_loader, criterion, device)
             print(
                 f"Epoch {epoch:02d}/{config.EPOCHS} | "
                 f"Train Loss: {train_loss:.4f} | Train Acc: {train_acc:.2%} | Train QWK: {train_qwk:.4f} | "
@@ -236,7 +236,7 @@ def _train(
 
     # Load best fold checkpoint and collect out-of-fold validation probabilities
     model.load_state_dict(torch.load(ckpt_path, map_location=device, weights_only=True))
-    _, _, _, val_probs, val_targets = evaluate(
+    _, _, _, val_probs, val_targets = _evaluate(
         model, val_loader, criterion, device, return_probs=True
     )
     return best_qwk, val_probs, val_targets
@@ -303,6 +303,7 @@ def evaluate_test_ensemble(
 
 
 def train(
+    device,
     use_validation=True,
     n_splits=5,
     test_size=0.15,
@@ -310,7 +311,6 @@ def train(
     tune_thresholds=True,
 ):
     seed_everything(config.RANDOM_SEED)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device} | Backbone: {backbone}")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -367,18 +367,93 @@ def train(
         )
         ckpt_paths.append(ckpt_path)
 
+    return ckpt_paths, optimal_thresholds, test_loader
+
+
+
+def re_evaluate_saved_folds(device, backbone="biomedclip", acc_weight=0.55):
+    folds, test_loader = get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone=backbone)
+    ckpt_paths = [config.CHECKPOINT_DIR / f"best_ordinal_{backbone}_fold{i}.pth" for i in range(1, 6)]
+
+    oof_probs_list, oof_targets_list = [], []
+    dropout_rate = 0.25 if backbone == "biomedclip" else 0.3
+    dummy_criterion = CoralOrdinalLoss(num_classes=config.NUM_CLASSES)
+
+    for (fold, _, val_loader), path in zip(folds, ckpt_paths):
+        m = build_model(backbone, config.NUM_CLASSES, dropout_rate, freeze_early=False, device=device)
+        m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
+        _, _, _, val_probs, val_targets = _evaluate(m, val_loader, dummy_criterion, device, return_probs=True)
+        oof_probs_list.append(val_probs)
+        oof_targets_list.append(val_targets)
+
+    oof_probs = np.vstack(oof_probs_list)
+    oof_targets = np.concatenate(oof_targets_list)
+    scores = oof_probs.sum(axis=1)
+
+    # Grid + Nelder-Mead search with stronger Accuracy weight to stop Class 2 -> Class 1 leakage
+    def objective(thresh):
+        if not (0.1 < thresh[0] < thresh[1] < thresh[2] < 2.9):
+            return 10.0
+        preds = np.digitize(scores, thresh)
+        qwk = cohen_kappa_score(oof_targets, preds, weights="quadratic")
+        acc = np.mean(preds == oof_targets)
+        # Putting - in front flips the number line upside down, turning our score (where bigger is better)
+        #  into a loss (where smaller/more negative is better)
+        return -((1.0 - acc_weight) * qwk + acc_weight * acc)
+
+    best_x, best_val = [0.5, 1.35, 2.3], 10.0
+    # Boundary between Class 0 and Class 1: 0.35 to 0.75, Step: 0.05, Values: 9
+    for t0 in np.linspace(0.35, 0.75, 9):
+        # Boundary between Class 1 and Class 2: 1.15 to 1.50, Step: 0.05, Values: 8
+        for t1 in np.linspace(1.15, 1.50, 15):
+            # Boundary between Class 2 and Class 3: 2.10 to 2.55, Step: 0.05, Values: 10
+            for t2 in np.linspace(2.10, 2.55, 10):
+                val = objective([t0, t1, t2])
+                # Lower (better) negative score than best_val, it saves that combination into best_x
+                if val < best_val:
+                    best_val, best_x = val, [t0, t1, t2]
+
+    res = minimize(objective, x0=best_x, method="Nelder-Mead")
+    tuned_thresh = res.x if res.fun < best_val else np.array(best_x)
+
+    oof_preds = np.digitize(scores, tuned_thresh)
+    print(
+        f"\n[{backbone}] New Balanced Thresholds: {np.round(tuned_thresh, 4).tolist()} "
+        f"| OOF Acc: {np.mean(oof_preds == oof_targets):.2%} "
+        f"| OOF QWK: {cohen_kappa_score(oof_targets, oof_preds, weights='quadratic'):.4f}"
+    )
+
     evaluate_test_ensemble(
         ckpt_paths=ckpt_paths,
         test_loader=test_loader,
         device=device,
         backbone=backbone,
-        thresholds=optimal_thresholds,
+        use_flip_tta=True,
+        thresholds=tuned_thresh,
     )
+    return tuned_thresh
+
 
 
 if __name__ == "__main__":
+    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
     # 1. Run 5-Fold CV with RadImageNet-pretrained ResNet-50:
-    train(use_validation=True, n_splits=5, test_size=0.15, backbone="radimagenet_resnet50")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt_paths, optimal_thresholds, test_loader = train(device, use_validation=True, n_splits=5,
+                                                         test_size=0.15, backbone="radimagenet_resnet50")
 
     # 2. To compare against BiomedCLIP, uncomment:
-    # train(use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")
+    # train(device, use_validation=True, n_splits=5, test_size=0.15, backbone="biomedclip")
+
+    # Re-evaluate BiomedCLIP and ResNet-50 with balanced thresholds + Flip TTA (no retraining needed!)
+    # re_evaluate_saved_folds(device, "biomedclip", acc_weight=0.55)
+    # re_evaluate_saved_folds(device, "radimagenet_resnet50", acc_weight=0.55)
+
+    # tuned_thresh = evaluate_test_ensemble(
+    #     ckpt_paths=ckpt_paths,
+    #     test_loader=test_loader,
+    #     device=device,
+    #     backbone=backbone,
+    #     thresholds=optimal_thresholds,
+    # )
