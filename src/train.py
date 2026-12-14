@@ -43,7 +43,9 @@ def _compute_threshold_pos_weights(train_loader, num_classes, device, smooth_pow
         pos = float(np.sum(labels > k))
         neg = float(np.sum(labels <= k))
         ratio = max(neg, 1.0) / max(pos, 1.0)
-        pos_weights.append(ratio ** smooth_power)
+        # Keep middle threshold (k=1, Class 1 vs 2) neutral (1.0) so Class 2 doesn't leak into Class 1
+        w = 1.0 if k == 1 else (ratio ** smooth_power)
+        pos_weights.append(w)
     return torch.tensor(pos_weights, dtype=torch.float32, device=device)
 
 
