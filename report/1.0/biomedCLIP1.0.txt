@@ -1,0 +1,196 @@
+Using device: Tesla T4
+Using device: cuda | Backbone: biomedclip
+
+Fold 1: Train Hemispheres=774 | Val Hemispheres=188
+Fold 2: Train Hemispheres=786 | Val Hemispheres=176
+Fold 3: Train Hemispheres=732 | Val Hemispheres=230
+Fold 4: Train Hemispheres=784 | Val Hemispheres=178
+Fold 5: Train Hemispheres=772 | Val Hemispheres=190
+
+========== Fold 1/5 ==========
+open_clip_config.json: 100% 707/707 [00:00<00:00, 14.4kB/s]open_clip_pytorch_model.bin: reconstructing file: 100%  784MB /  784MB, 41.0MB/s  open_clip_pytorch_model.bin: downloading bytes:   745MB, 51.1MB/s  config.json: 100% 385/385 [00:00<00:00, 14.0kB/s]Epoch 01/30 | Train Loss: 1.1187 | Train Acc: 42.89% | Train QWK: 0.0079 | Val Loss: 1.3200 | Val Acc: 44.68% | Val QWK: 0.0000
+  -> Saved new best model for Fold 1 (Val QWK: 0.0000).
+Epoch 02/30 | Train Loss: 1.1371 | Train Acc: 48.06% | Train QWK: 0.0251 | Val Loss: 1.3013 | Val Acc: 44.68% | Val QWK: 0.0000
+Epoch 03/30 | Train Loss: 1.0892 | Train Acc: 47.42% | Train QWK: 0.1228 | Val Loss: 1.2439 | Val Acc: 43.62% | Val QWK: 0.1794
+  -> Saved new best model for Fold 1 (Val QWK: 0.1794).
+Epoch 04/30 | Train Loss: 1.0413 | Train Acc: 40.31% | Train QWK: 0.2778 | Val Loss: 1.2381 | Val Acc: 39.36% | Val QWK: 0.2234
+  -> Saved new best model for Fold 1 (Val QWK: 0.2234).
+Epoch 05/30 | Train Loss: 0.9553 | Train Acc: 43.15% | Train QWK: 0.3935 | Val Loss: 1.2109 | Val Acc: 33.51% | Val QWK: 0.2865
+  -> Saved new best model for Fold 1 (Val QWK: 0.2865).
+Epoch 06/30 | Train Loss: 0.8975 | Train Acc: 40.05% | Train QWK: 0.4490 | Val Loss: 1.2111 | Val Acc: 36.70% | Val QWK: 0.2983
+  -> Saved new best model for Fold 1 (Val QWK: 0.2983).
+Epoch 07/30 | Train Loss: 0.8914 | Train Acc: 41.34% | Train QWK: 0.4359 | Val Loss: 1.1786 | Val Acc: 40.43% | Val QWK: 0.3350
+  -> Saved new best model for Fold 1 (Val QWK: 0.3350).
+Epoch 08/30 | Train Loss: 0.8989 | Train Acc: 44.70% | Train QWK: 0.4619 | Val Loss: 1.2024 | Val Acc: 36.70% | Val QWK: 0.2946
+Epoch 09/30 | Train Loss: 0.8727 | Train Acc: 42.89% | Train QWK: 0.4559 | Val Loss: 1.2106 | Val Acc: 35.11% | Val QWK: 0.2899
+Epoch 10/30 | Train Loss: 0.8891 | Train Acc: 38.11% | Train QWK: 0.4506 | Val Loss: 1.1950 | Val Acc: 34.57% | Val QWK: 0.2751
+Epoch 11/30 | Train Loss: 0.8577 | Train Acc: 44.96% | Train QWK: 0.4978 | Val Loss: 1.2644 | Val Acc: 31.38% | Val QWK: 0.2631
+Epoch 12/30 | Train Loss: 0.8334 | Train Acc: 42.12% | Train QWK: 0.5033 | Val Loss: 1.3618 | Val Acc: 37.77% | Val QWK: 0.2937
+Epoch 13/30 | Train Loss: 0.8632 | Train Acc: 41.73% | Train QWK: 0.4629 | Val Loss: 1.3030 | Val Acc: 34.57% | Val QWK: 0.2827
+Epoch 14/30 | Train Loss: 0.8484 | Train Acc: 41.60% | Train QWK: 0.4929 | Val Loss: 1.1816 | Val Acc: 35.64% | Val QWK: 0.3027
+Epoch 15/30 | Train Loss: 0.8615 | Train Acc: 43.41% | Train QWK: 0.4832 | Val Loss: 1.2402 | Val Acc: 35.64% | Val QWK: 0.2837
+  -> Early stopping triggered at epoch 15 (best Val QWK: 0.3350).
+
+========== Fold 2/5 ==========
+Epoch 01/30 | Train Loss: 1.1827 | Train Acc: 46.69% | Train QWK: 0.0046 | Val Loss: 1.2953 | Val Acc: 41.48% | Val QWK: 0.0000
+  -> Saved new best model for Fold 2 (Val QWK: 0.0000).
+Epoch 02/30 | Train Loss: 1.1834 | Train Acc: 49.36% | Train QWK: 0.0459 | Val Loss: 1.2703 | Val Acc: 42.05% | Val QWK: 0.0452
+  -> Saved new best model for Fold 2 (Val QWK: 0.0452).
+Epoch 03/30 | Train Loss: 1.1447 | Train Acc: 47.07% | Train QWK: 0.1453 | Val Loss: 1.1924 | Val Acc: 43.75% | Val QWK: 0.3025
+  -> Saved new best model for Fold 2 (Val QWK: 0.3025).
+Epoch 04/30 | Train Loss: 1.0788 | Train Acc: 42.49% | Train QWK: 0.3002 | Val Loss: 1.2186 | Val Acc: 34.09% | Val QWK: 0.3084
+  -> Saved new best model for Fold 2 (Val QWK: 0.3084).
+Epoch 05/30 | Train Loss: 1.0507 | Train Acc: 44.27% | Train QWK: 0.3641 | Val Loss: 1.2584 | Val Acc: 35.80% | Val QWK: 0.3011
+Epoch 06/30 | Train Loss: 1.0126 | Train Acc: 37.15% | Train QWK: 0.4049 | Val Loss: 1.3279 | Val Acc: 34.09% | Val QWK: 0.2550
+Epoch 07/30 | Train Loss: 0.9576 | Train Acc: 41.86% | Train QWK: 0.4365 | Val Loss: 1.2007 | Val Acc: 35.80% | Val QWK: 0.3822
+  -> Saved new best model for Fold 2 (Val QWK: 0.3822).
+Epoch 08/30 | Train Loss: 0.9389 | Train Acc: 43.38% | Train QWK: 0.4405 | Val Loss: 1.2441 | Val Acc: 36.93% | Val QWK: 0.3325
+Epoch 09/30 | Train Loss: 0.9460 | Train Acc: 39.44% | Train QWK: 0.4230 | Val Loss: 1.1792 | Val Acc: 36.36% | Val QWK: 0.3412
+Epoch 10/30 | Train Loss: 0.9537 | Train Acc: 41.98% | Train QWK: 0.4382 | Val Loss: 1.1988 | Val Acc: 40.34% | Val QWK: 0.3109
+Epoch 11/30 | Train Loss: 0.9258 | Train Acc: 41.48% | Train QWK: 0.4422 | Val Loss: 1.1834 | Val Acc: 38.07% | Val QWK: 0.3557
+Epoch 12/30 | Train Loss: 0.9041 | Train Acc: 41.73% | Train QWK: 0.4676 | Val Loss: 1.2364 | Val Acc: 37.50% | Val QWK: 0.3486
+Epoch 13/30 | Train Loss: 0.9238 | Train Acc: 40.71% | Train QWK: 0.4448 | Val Loss: 1.2050 | Val Acc: 36.36% | Val QWK: 0.3554
+Epoch 14/30 | Train Loss: 0.8866 | Train Acc: 42.49% | Train QWK: 0.4923 | Val Loss: 1.2452 | Val Acc: 36.93% | Val QWK: 0.3444
+Epoch 15/30 | Train Loss: 0.9296 | Train Acc: 38.55% | Train QWK: 0.4427 | Val Loss: 1.1954 | Val Acc: 36.36% | Val QWK: 0.3781
+  -> Early stopping triggered at epoch 15 (best Val QWK: 0.3822).
+
+========== Fold 3/5 ==========
+Epoch 01/30 | Train Loss: 1.2842 | Train Acc: 44.67% | Train QWK: 0.0256 | Val Loss: 1.0879 | Val Acc: 59.13% | Val QWK: 0.0000
+  -> Saved new best model for Fold 3 (Val QWK: 0.0000).
+Epoch 02/30 | Train Loss: 1.2808 | Train Acc: 43.17% | Train QWK: 0.0403 | Val Loss: 1.1562 | Val Acc: 39.13% | Val QWK: 0.1004
+  -> Saved new best model for Fold 3 (Val QWK: 0.1004).
+Epoch 03/30 | Train Loss: 1.2523 | Train Acc: 43.58% | Train QWK: 0.1305 | Val Loss: 1.0517 | Val Acc: 53.04% | Val QWK: 0.0906
+Epoch 04/30 | Train Loss: 1.1971 | Train Acc: 45.77% | Train QWK: 0.2967 | Val Loss: 1.0511 | Val Acc: 43.48% | Val QWK: 0.2255
+  -> Saved new best model for Fold 3 (Val QWK: 0.2255).
+Epoch 05/30 | Train Loss: 1.1587 | Train Acc: 40.85% | Train QWK: 0.3406 | Val Loss: 0.9878 | Val Acc: 39.57% | Val QWK: 0.3163
+  -> Saved new best model for Fold 3 (Val QWK: 0.3163).
+Epoch 06/30 | Train Loss: 1.1048 | Train Acc: 41.12% | Train QWK: 0.4139 | Val Loss: 0.9930 | Val Acc: 41.74% | Val QWK: 0.2797
+Epoch 07/30 | Train Loss: 1.1228 | Train Acc: 43.99% | Train QWK: 0.3825 | Val Loss: 1.0775 | Val Acc: 32.17% | Val QWK: 0.2524
+Epoch 08/30 | Train Loss: 1.0984 | Train Acc: 40.85% | Train QWK: 0.3882 | Val Loss: 0.9715 | Val Acc: 46.52% | Val QWK: 0.2946
+Epoch 09/30 | Train Loss: 1.0693 | Train Acc: 43.99% | Train QWK: 0.4391 | Val Loss: 0.9645 | Val Acc: 40.00% | Val QWK: 0.3247
+  -> Saved new best model for Fold 3 (Val QWK: 0.3247).
+Epoch 10/30 | Train Loss: 1.0526 | Train Acc: 44.26% | Train QWK: 0.4567 | Val Loss: 0.9648 | Val Acc: 40.87% | Val QWK: 0.3342
+  -> Saved new best model for Fold 3 (Val QWK: 0.3342).
+Epoch 11/30 | Train Loss: 1.0563 | Train Acc: 41.94% | Train QWK: 0.4367 | Val Loss: 0.9329 | Val Acc: 44.35% | Val QWK: 0.3374
+  -> Saved new best model for Fold 3 (Val QWK: 0.3374).
+Epoch 12/30 | Train Loss: 1.0302 | Train Acc: 41.94% | Train QWK: 0.4627 | Val Loss: 0.9305 | Val Acc: 46.96% | Val QWK: 0.3066
+Epoch 13/30 | Train Loss: 1.0129 | Train Acc: 46.58% | Train QWK: 0.5012 | Val Loss: 0.9460 | Val Acc: 42.61% | Val QWK: 0.3291
+Epoch 14/30 | Train Loss: 0.9984 | Train Acc: 41.39% | Train QWK: 0.4795 | Val Loss: 0.9217 | Val Acc: 47.83% | Val QWK: 0.3838
+  -> Saved new best model for Fold 3 (Val QWK: 0.3838).
+Epoch 15/30 | Train Loss: 0.9974 | Train Acc: 43.99% | Train QWK: 0.4824 | Val Loss: 0.9554 | Val Acc: 42.17% | Val QWK: 0.3077
+Epoch 16/30 | Train Loss: 1.0520 | Train Acc: 39.07% | Train QWK: 0.4303 | Val Loss: 0.9089 | Val Acc: 46.96% | Val QWK: 0.3329
+Epoch 17/30 | Train Loss: 1.0004 | Train Acc: 43.99% | Train QWK: 0.4618 | Val Loss: 0.9065 | Val Acc: 47.39% | Val QWK: 0.3671
+Epoch 18/30 | Train Loss: 0.9846 | Train Acc: 44.13% | Train QWK: 0.5040 | Val Loss: 0.9203 | Val Acc: 43.91% | Val QWK: 0.3320
+Epoch 19/30 | Train Loss: 0.9898 | Train Acc: 45.63% | Train QWK: 0.4971 | Val Loss: 0.9137 | Val Acc: 45.65% | Val QWK: 0.3695
+Epoch 20/30 | Train Loss: 0.9892 | Train Acc: 41.53% | Train QWK: 0.4798 | Val Loss: 0.9090 | Val Acc: 46.52% | Val QWK: 0.3437
+Epoch 21/30 | Train Loss: 0.9868 | Train Acc: 42.49% | Train QWK: 0.4878 | Val Loss: 0.9127 | Val Acc: 44.78% | Val QWK: 0.3317
+Epoch 22/30 | Train Loss: 0.9697 | Train Acc: 43.72% | Train QWK: 0.5115 | Val Loss: 0.9185 | Val Acc: 45.65% | Val QWK: 0.3400
+  -> Early stopping triggered at epoch 22 (best Val QWK: 0.3838).
+
+========== Fold 4/5 ==========
+Epoch 01/30 | Train Loss: 1.1680 | Train Acc: 46.94% | Train QWK: 0.0251 | Val Loss: 1.3471 | Val Acc: 32.02% | Val QWK: 0.0000
+  -> Saved new best model for Fold 4 (Val QWK: 0.0000).
+Epoch 02/30 | Train Loss: 1.1473 | Train Acc: 49.62% | Train QWK: 0.0265 | Val Loss: 1.3312 | Val Acc: 32.02% | Val QWK: 0.0000
+Epoch 03/30 | Train Loss: 1.1512 | Train Acc: 47.58% | Train QWK: 0.0105 | Val Loss: 1.2730 | Val Acc: 32.02% | Val QWK: 0.0888
+  -> Saved new best model for Fold 4 (Val QWK: 0.0888).
+Epoch 04/30 | Train Loss: 1.0959 | Train Acc: 47.32% | Train QWK: 0.1760 | Val Loss: 1.1600 | Val Acc: 45.51% | Val QWK: 0.4132
+  -> Saved new best model for Fold 4 (Val QWK: 0.4132).
+Epoch 05/30 | Train Loss: 1.0275 | Train Acc: 41.45% | Train QWK: 0.3172 | Val Loss: 1.0534 | Val Acc: 48.88% | Val QWK: 0.4965
+  -> Saved new best model for Fold 4 (Val QWK: 0.4965).
+Epoch 06/30 | Train Loss: 1.0245 | Train Acc: 40.69% | Train QWK: 0.3291 | Val Loss: 1.0395 | Val Acc: 45.51% | Val QWK: 0.5122
+  -> Saved new best model for Fold 4 (Val QWK: 0.5122).
+Epoch 07/30 | Train Loss: 0.9888 | Train Acc: 38.78% | Train QWK: 0.3830 | Val Loss: 1.0168 | Val Acc: 48.88% | Val QWK: 0.5181
+  -> Saved new best model for Fold 4 (Val QWK: 0.5181).
+Epoch 08/30 | Train Loss: 0.9846 | Train Acc: 39.92% | Train QWK: 0.3739 | Val Loss: 1.0161 | Val Acc: 48.88% | Val QWK: 0.4865
+Epoch 09/30 | Train Loss: 0.9845 | Train Acc: 42.09% | Train QWK: 0.3900 | Val Loss: 1.0278 | Val Acc: 42.13% | Val QWK: 0.4715
+Epoch 10/30 | Train Loss: 0.9246 | Train Acc: 43.75% | Train QWK: 0.4405 | Val Loss: 1.0156 | Val Acc: 46.63% | Val QWK: 0.5216
+  -> Saved new best model for Fold 4 (Val QWK: 0.5216).
+Epoch 11/30 | Train Loss: 0.9477 | Train Acc: 39.92% | Train QWK: 0.4050 | Val Loss: 1.0026 | Val Acc: 47.75% | Val QWK: 0.5061
+Epoch 12/30 | Train Loss: 0.9299 | Train Acc: 38.39% | Train QWK: 0.4130 | Val Loss: 1.0164 | Val Acc: 46.63% | Val QWK: 0.5228
+  -> Saved new best model for Fold 4 (Val QWK: 0.5228).
+Epoch 13/30 | Train Loss: 0.9292 | Train Acc: 44.13% | Train QWK: 0.4356 | Val Loss: 0.9851 | Val Acc: 47.19% | Val QWK: 0.5207
+Epoch 14/30 | Train Loss: 0.8888 | Train Acc: 38.90% | Train QWK: 0.4395 | Val Loss: 1.0087 | Val Acc: 46.07% | Val QWK: 0.5069
+Epoch 15/30 | Train Loss: 0.9473 | Train Acc: 40.82% | Train QWK: 0.4093 | Val Loss: 1.0146 | Val Acc: 45.51% | Val QWK: 0.5103
+Epoch 16/30 | Train Loss: 0.9040 | Train Acc: 42.35% | Train QWK: 0.4355 | Val Loss: 1.0160 | Val Acc: 47.19% | Val QWK: 0.5158
+Epoch 17/30 | Train Loss: 0.8903 | Train Acc: 42.09% | Train QWK: 0.4656 | Val Loss: 1.0416 | Val Acc: 45.51% | Val QWK: 0.4815
+Epoch 18/30 | Train Loss: 0.9087 | Train Acc: 39.16% | Train QWK: 0.4385 | Val Loss: 1.0136 | Val Acc: 46.63% | Val QWK: 0.4904
+Epoch 19/30 | Train Loss: 0.9037 | Train Acc: 42.86% | Train QWK: 0.4456 | Val Loss: 1.0076 | Val Acc: 47.75% | Val QWK: 0.5209
+Epoch 20/30 | Train Loss: 0.8513 | Train Acc: 44.13% | Train QWK: 0.4977 | Val Loss: 1.0072 | Val Acc: 47.75% | Val QWK: 0.4907
+  -> Early stopping triggered at epoch 20 (best Val QWK: 0.5228).
+
+========== Fold 5/5 ==========
+Epoch 01/30 | Train Loss: 1.2138 | Train Acc: 42.62% | Train QWK: -0.0068 | Val Loss: 0.9970 | Val Acc: 59.47% | Val QWK: 0.0000
+  -> Saved new best model for Fold 5 (Val QWK: 0.0000).
+Epoch 02/30 | Train Loss: 1.1931 | Train Acc: 42.36% | Train QWK: 0.0266 | Val Loss: 0.9688 | Val Acc: 60.00% | Val QWK: 0.0168
+  -> Saved new best model for Fold 5 (Val QWK: 0.0168).
+Epoch 03/30 | Train Loss: 1.1833 | Train Acc: 43.13% | Train QWK: 0.1054 | Val Loss: 1.0260 | Val Acc: 57.37% | Val QWK: 0.0598
+  -> Saved new best model for Fold 5 (Val QWK: 0.0598).
+Epoch 04/30 | Train Loss: 1.1279 | Train Acc: 44.69% | Train QWK: 0.2901 | Val Loss: 0.9563 | Val Acc: 48.42% | Val QWK: 0.3242
+  -> Saved new best model for Fold 5 (Val QWK: 0.3242).
+Epoch 05/30 | Train Loss: 1.0646 | Train Acc: 42.88% | Train QWK: 0.3754 | Val Loss: 0.8898 | Val Acc: 36.84% | Val QWK: 0.2955
+Epoch 06/30 | Train Loss: 1.0988 | Train Acc: 38.86% | Train QWK: 0.3241 | Val Loss: 0.8836 | Val Acc: 43.68% | Val QWK: 0.3727
+  -> Saved new best model for Fold 5 (Val QWK: 0.3727).
+Epoch 07/30 | Train Loss: 1.0083 | Train Acc: 44.43% | Train QWK: 0.4413 | Val Loss: 1.0426 | Val Acc: 36.84% | Val QWK: 0.2913
+Epoch 08/30 | Train Loss: 1.0549 | Train Acc: 43.26% | Train QWK: 0.3810 | Val Loss: 0.9942 | Val Acc: 39.47% | Val QWK: 0.3216
+Epoch 09/30 | Train Loss: 1.0229 | Train Acc: 38.34% | Train QWK: 0.3739 | Val Loss: 0.9334 | Val Acc: 41.58% | Val QWK: 0.3861
+  -> Saved new best model for Fold 5 (Val QWK: 0.3861).
+Epoch 10/30 | Train Loss: 1.0030 | Train Acc: 43.13% | Train QWK: 0.4315 | Val Loss: 0.9093 | Val Acc: 43.16% | Val QWK: 0.4123
+  -> Saved new best model for Fold 5 (Val QWK: 0.4123).
+Epoch 11/30 | Train Loss: 0.9640 | Train Acc: 44.04% | Train QWK: 0.4723 | Val Loss: 0.8377 | Val Acc: 38.95% | Val QWK: 0.4366
+  -> Saved new best model for Fold 5 (Val QWK: 0.4366).
+Epoch 12/30 | Train Loss: 0.9617 | Train Acc: 43.39% | Train QWK: 0.4491 | Val Loss: 0.8983 | Val Acc: 42.11% | Val QWK: 0.4136
+Epoch 13/30 | Train Loss: 0.9568 | Train Acc: 45.98% | Train QWK: 0.4604 | Val Loss: 0.9188 | Val Acc: 41.58% | Val QWK: 0.4107
+Epoch 14/30 | Train Loss: 0.9601 | Train Acc: 43.52% | Train QWK: 0.4524 | Val Loss: 0.8460 | Val Acc: 40.00% | Val QWK: 0.4144
+Epoch 15/30 | Train Loss: 0.9455 | Train Acc: 45.47% | Train QWK: 0.4975 | Val Loss: 0.8566 | Val Acc: 39.47% | Val QWK: 0.4012
+Epoch 16/30 | Train Loss: 0.9366 | Train Acc: 42.75% | Train QWK: 0.4841 | Val Loss: 0.8700 | Val Acc: 34.74% | Val QWK: 0.4175
+Epoch 17/30 | Train Loss: 0.9389 | Train Acc: 42.75% | Train QWK: 0.4721 | Val Loss: 0.8509 | Val Acc: 37.89% | Val QWK: 0.4372
+  -> Saved new best model for Fold 5 (Val QWK: 0.4372).
+Epoch 18/30 | Train Loss: 0.9110 | Train Acc: 44.04% | Train QWK: 0.5058 | Val Loss: 0.8443 | Val Acc: 35.79% | Val QWK: 0.3695
+Epoch 19/30 | Train Loss: 0.9093 | Train Acc: 43.91% | Train QWK: 0.5071 | Val Loss: 0.9190 | Val Acc: 40.00% | Val QWK: 0.4300
+Epoch 20/30 | Train Loss: 0.8960 | Train Acc: 44.95% | Train QWK: 0.5197 | Val Loss: 0.9068 | Val Acc: 41.05% | Val QWK: 0.4267
+Epoch 21/30 | Train Loss: 0.8818 | Train Acc: 45.21% | Train QWK: 0.5268 | Val Loss: 0.9031 | Val Acc: 37.37% | Val QWK: 0.4021
+Epoch 22/30 | Train Loss: 0.8950 | Train Acc: 45.21% | Train QWK: 0.5049 | Val Loss: 0.8731 | Val Acc: 34.74% | Val QWK: 0.3848
+Epoch 23/30 | Train Loss: 0.8665 | Train Acc: 44.82% | Train QWK: 0.5409 | Val Loss: 0.8738 | Val Acc: 34.74% | Val QWK: 0.3794
+Epoch 24/30 | Train Loss: 0.8753 | Train Acc: 45.08% | Train QWK: 0.5159 | Val Loss: 0.8775 | Val Acc: 33.68% | Val QWK: 0.3564
+Epoch 25/30 | Train Loss: 0.8854 | Train Acc: 42.88% | Train QWK: 0.5059 | Val Loss: 0.8897 | Val Acc: 33.68% | Val QWK: 0.4067
+  -> Early stopping triggered at epoch 25 (best Val QWK: 0.4372).
+
+=== Mean Validation QWK across 5 folds: 0.4122 ===
+=== OOF Tuned Thresholds: [0.5386, 1.4929, 2.2825] | OOF Acc: 47.19% | OOF QWK: 0.4292 ===
+
+=== ERICA_RIGHT Test Report (QWK: 0.4061) ===
+              precision    recall  f1-score   support
+
+           0     0.0000    0.0000    0.0000         2
+           1     0.4783    0.5238    0.5000        21
+           2     0.3667    0.4231    0.3929        26
+           3     0.3636    0.2222    0.2759        18
+
+    accuracy                         0.3881        67
+   macro avg     0.3021    0.2923    0.2922        67
+weighted avg     0.3899    0.3881    0.3833        67
+
+ERICA_RIGHT Raw Confusion Matrix (rows=True, cols=Pred):
+[[ 0  2  0  0]
+ [ 2 11  7  1]
+ [ 1  8 11  6]
+ [ 0  2 12  4]]
+
+=== ERICA_LEFT Test Report (QWK: 0.5080) ===
+              precision    recall  f1-score   support
+
+           0     0.3333    0.3333    0.3333         3
+           1     0.3333    0.5333    0.4103        15
+           2     0.5938    0.5938    0.5938        32
+           3     0.7500    0.3529    0.4800        17
+
+    accuracy                         0.5075        67
+   macro avg     0.5026    0.4533    0.4543        67
+weighted avg     0.5634    0.5075    0.5121        67
+
+ERICA_LEFT Raw Confusion Matrix (rows=True, cols=Pred):
+[[ 1  2  0  0]
+ [ 2  8  5  0]
+ [ 0 11 19  2]
+ [ 0  3  8  6]]
+
