@@ -130,6 +130,8 @@ def get_external_dataloaders(
     split_hemispheres=False,
     oversample_train=True,
     val_ratio=0.15,
+    batch_size=None,
+    num_workers=2,
 ):
     """
     source: 'kaggle' | 'mendeley' | 'huggingface'
@@ -164,20 +166,27 @@ def get_external_dataloaders(
     )
 
     train_tfms, val_tfms = get_transforms(backbone=backbone)
+    bs = batch_size or config.BATCH_SIZE
+    loader_kwargs = {
+        "batch_size": bs,
+        "num_workers": num_workers,
+        "pin_memory": True,
+        "persistent_workers": num_workers > 0,
+    }
 
     train_loader = DataLoader(
         ExternalMRIDataset(train_df, train_tfms, split_hemispheres),
-        batch_size=config.BATCH_SIZE,
         shuffle=True,
+        **loader_kwargs,
     )
     val_loader = DataLoader(
         ExternalMRIDataset(val_df, val_tfms, split_hemispheres),
-        batch_size=config.BATCH_SIZE,
         shuffle=False,
+        **loader_kwargs,
     )
     test_loader = DataLoader(
         ExternalMRIDataset(test_df, val_tfms, split_hemispheres),
-        batch_size=config.BATCH_SIZE,
         shuffle=False,
+        **loader_kwargs,
     )
     return train_loader, val_loader, test_loader
