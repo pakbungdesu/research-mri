@@ -210,7 +210,7 @@ def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50", 
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
-    raw_train_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
+    raw_train_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size)
     train_df = expand_hemispheres(raw_train_df)
     test_df = expand_hemispheres(raw_test_df)
 
@@ -239,7 +239,7 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resn
     full_df = load_matched_records()
     train_tfms, val_tfms = get_transforms(backbone=backbone)
 
-    train_val_df, raw_test_df = _stratified_group_holdout(full_df, test_size=test_size)
+    train_val_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size)
     test_df = expand_hemispheres(raw_test_df)
 
     test_loader = DataLoader(
