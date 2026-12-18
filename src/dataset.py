@@ -196,7 +196,7 @@ def get_transforms(backbone="radimagenet_resnet50"):
     return train_tfms, val_tfms
 
 
-def _stratified_group_holdout(full_df, test_size=0.15):
+def stratified_group_holdout(full_df, test_size=0.15):
     n_splits = max(2, round(1.0 / test_size))
     sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
     strat_col = "strat_key" if "strat_key" in full_df.columns else "min_stage"

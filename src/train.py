@@ -14,14 +14,14 @@ from src.model import (
 )
 
 
-def _seed_everything(seed=42):
+def seed_everything(seed=42):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
 
 
-def _compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
+def compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     labels = train_loader.dataset.df["label"].values
     counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
     counts = np.maximum(counts, 1.0)
@@ -32,7 +32,7 @@ def _compute_class_weights(train_loader, num_classes, device, smooth_power=0.5):
     return torch.tensor(weights, dtype=torch.float32, device=device)
 
 
-def _compute_threshold_pos_weights(train_loader, num_classes, device, smooth_power=0.5):
+def compute_threshold_pos_weights(train_loader, num_classes, device, smooth_power=0.5):
     """
     Computes smoothed negative-to-positive ratios for each binary threshold (y > k).
     Prevents threshold 0 (y > 0) from collapsing into always predicting > 0.
@@ -49,7 +49,7 @@ def _compute_threshold_pos_weights(train_loader, num_classes, device, smooth_pow
     return torch.tensor(pos_weights, dtype=torch.float32, device=device)
 
 
-def _optimize_ordinal_thresholds(probs_np, targets_np):
+def optimize_ordinal_thresholds(probs_np, targets_np):
     """
     Finds optimal cutoffs [t0, t1, t2] on continuous expected score sum_k P(y > k)
     to maximize a blend of QWK and Accuracy on out-of-fold validation predictions.
@@ -136,7 +136,7 @@ def _train(
         device=device,
     )
     # class_weights = _compute_class_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.35)
-    pos_weights = _compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
+    pos_weights = compute_threshold_pos_weights(train_loader, config.NUM_CLASSES, device, smooth_power=0.5)
     criterion = CoralOrdinalLoss(
         num_classes=config.NUM_CLASSES,
         class_weights=None,
@@ -312,7 +312,7 @@ def train(
     backbone="radimagenet_resnet50",
     tune_thresholds=True,
 ):
-    _seed_everything(config.RANDOM_SEED)
+    seed_everything(config.RANDOM_SEED)
     print(f"Using device: {device} | Backbone: {backbone}")
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -347,7 +347,7 @@ def train(
         if tune_thresholds and oof_probs_list:
             oof_probs = np.vstack(oof_probs_list)
             oof_targets = np.concatenate(oof_targets_list)
-            optimal_thresholds = _optimize_ordinal_thresholds(oof_probs, oof_targets)
+            optimal_thresholds = optimize_ordinal_thresholds(oof_probs, oof_targets)
             oof_preds = np.digitize(oof_probs.sum(axis=1), optimal_thresholds)
             tuned_qwk = cohen_kappa_score(oof_targets, oof_preds, weights="quadratic")
             tuned_acc = np.mean(oof_preds == oof_targets)
