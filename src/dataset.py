@@ -1,3 +1,6 @@
+import random
+import re
+import numpy as np
 import pandas as pd
 import torch
 from PIL import Image, ImageOps
@@ -6,49 +9,158 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from src import config
 
+_FILENAME_RE = re.compile(r"^mta_erica_(sub-[^_]+_ses-[^_]+)_(\d+)\.png$")
 
-def load_matched_records():
-    """Reads CSV, matches mta_erica_ images recursively, and returns a clean DataFrame."""
-    df = pd.read_csv(config.CSV_PATH).dropna(axis=1, how="all")
+
+def _parse_int_or_ignore(val):
+    """Converts rating value to int, returning -1 for missing or non-numeric labels (e.g. 'NG')."""
+    try:
+        if pd.isna(val):
+            return -1
+        return int(float(val))
+    except (ValueError, TypeError):
+        return -1
+
+
+def make_worker_init_fn(seed):
+    """Returns a deterministic worker_init_fn for PyTorch DataLoader workers."""
+    def _init_fn(worker_id):
+        worker_seed = (seed + worker_id) % (2**32)
+        np.random.seed(worker_seed)
+        random.seed(worker_seed)
+        torch.manual_seed(worker_seed)
+    return _init_fn
+
+
+def load_matched_records(
+    csv_path=None,
+    images_dir=None,
+    n_splits=5,
+    strict_filename_match=True,
+    verbose=True,
+):
+    """
+    Reads CSV, matches mta_erica_ images recursively, validates folder/filename
+    consistency and duplicates, parses slice index and auxiliary rating scales,
+    and returns a clean DataFrame with subject-safe stratification keys.
+    """
+    csv_path = csv_path or config.CSV_PATH
+    images_dir = images_dir or config.IMAGES_DIR
+
+    df = pd.read_csv(csv_path).dropna(axis=1, how="all")
     label_map = df.set_index("File").to_dict(orient="index")
 
     records = []
-    for img_path in config.IMAGES_DIR.rglob("*.png"):
+    skipped_mismatches = []
+    unmatched_pngs = []
+    seen_folders = {}
+
+    for img_path in sorted(images_dir.rglob("*.png")):
         if not img_path.name.startswith("mta_erica_"):
             continue
 
-        scan_id = img_path.parent.name
-        if scan_id in label_map:
-            row = label_map[scan_id].copy()
-            row["File"] = scan_id
-            row["image_path"] = str(img_path)
-            row["subject_id"] = scan_id.split("_")[0]
-            r_stage = int(row["ERICA_RIGHT"])
-            l_stage = int(row["ERICA_LEFT"])
-            row["min_stage"] = min(r_stage, l_stage)
-            row["max_stage"] = max(r_stage, l_stage)
-            # Composite stratification key to balance both hemispheres across splits
-            row["strat_key"] = f"{row['min_stage']}_{row['max_stage']}"
-            records.append(row)
+        folder_scan_id = img_path.parent.name
+        m = _FILENAME_RE.match(img_path.name)
+        file_scan_id = m.group(1) if m else None
+        slice_idx = int(m.group(2)) if m else -1
+
+        if file_scan_id is not None and file_scan_id != folder_scan_id:
+            skipped_mismatches.append((folder_scan_id, img_path.name))
+            if strict_filename_match:
+                continue
+
+        if folder_scan_id not in label_map:
+            unmatched_pngs.append(str(img_path))
+            continue
+
+        if folder_scan_id in seen_folders:
+            if verbose:
+                print(
+                    f"[WARNING] Duplicate mta_erica PNG in folder '{folder_scan_id}': "
+                    f"keeping '{seen_folders[folder_scan_id]}', skipping '{img_path.name}'"
+                )
+            continue
+        seen_folders[folder_scan_id] = img_path.name
+
+        row = label_map[folder_scan_id].copy()
+        row["File"] = folder_scan_id
+        row["image_path"] = str(img_path)
+        row["subject_id"] = folder_scan_id.split("_")[0]
+        row["slice_idx"] = slice_idx
+
+        r_stage = int(row["ERICA_RIGHT"])
+        l_stage = int(row["ERICA_LEFT"])
+        row["min_stage"] = min(r_stage, l_stage)
+        row["max_stage"] = max(r_stage, l_stage)
+        # Composite stratification key to balance both hemispheres across splits
+        row["strat_key"] = f"{row['min_stage']}_{row['max_stage']}"
+
+        # Auxiliary visual rating scales (non-numeric e.g. 'NG' mapped to -1)
+        row["MTA_RIGHT"] = _parse_int_or_ignore(row.get("MTA_RIGHT", -1))
+        row["MTA_LEFT"] = _parse_int_or_ignore(row.get("MTA_LEFT", -1))
+        row["GCA"] = _parse_int_or_ignore(row.get("GCA", -1))
+        row["PA"] = _parse_int_or_ignore(row.get("PA", -1))
+
+        records.append(row)
 
     full_df = pd.DataFrame(records)
-    # Fallback to min_stage for any rare strat_key with fewer than 5 occurrences
-    if not full_df.empty:
-        key_counts = full_df["strat_key"].value_counts()
-        rare_keys = key_counts[key_counts < 5].index
-        full_df.loc[full_df["strat_key"].isin(rare_keys), "strat_key"] = (
-            full_df.loc[full_df["strat_key"].isin(rare_keys), "min_stage"].astype(str)
+    matched_ids = set(full_df["File"]) if not full_df.empty else set()
+    unmatched_csv = len(set(label_map.keys()) - matched_ids)
+
+    if verbose:
+        print(
+            f"[Dataset] Matched {len(full_df)} scans across "
+            f"{full_df['subject_id'].nunique() if not full_df.empty else 0} subjects | "
+            f"Skipped mismatches: {len(skipped_mismatches)} | "
+            f"Unmatched PNGs: {len(unmatched_pngs)} | "
+            f"CSV rows without PNG: {unmatched_csv}"
         )
+        for folder_id, fname in skipped_mismatches:
+            action = "skipped" if strict_filename_match else "kept (unverified)"
+            print(f"  [Mismatch {action}] folder='{folder_id}' vs file='{fname}'")
+
+    if not full_df.empty:
+        # Normalize slice index to [0, 1] for optional metadata input
+        valid_slices = full_df.loc[full_df["slice_idx"] >= 0, "slice_idx"]
+        if len(valid_slices) > 0 and valid_slices.max() > valid_slices.min():
+            full_df["slice_norm"] = (
+                (full_df["slice_idx"] - valid_slices.min())
+                / float(valid_slices.max() - valid_slices.min())
+            ).clip(0.0, 1.0)
+        else:
+            full_df["slice_norm"] = 0.5
+
+        # Merge any rare strat_key into an existing sufficiently populated key
+        min_subjects = max(n_splits, 5)
+        subj_counts = full_df.groupby("strat_key")["subject_id"].nunique()
+        valid_keys = set(subj_counts[subj_counts >= min_subjects].index)
+        rare_keys = set(subj_counts[subj_counts < min_subjects].index)
+        if rare_keys and valid_keys:
+            common_key = str(subj_counts.idxmax())
+            for idx in full_df.index[full_df["strat_key"].isin(rare_keys)]:
+                mn = int(full_df.at[idx, "min_stage"])
+                mx = int(full_df.at[idx, "max_stage"])
+                candidates = [f"{mn}_{mn}", f"{mx}_{mx}", f"{mn}_{mx}", f"{mn}_{mn+1}", f"{mx-1}_{mx}"]
+                chosen = next((c for c in candidates if c in valid_keys), common_key)
+                full_df.at[idx, "strat_key"] = chosen
+
     return full_df
 
 
 def expand_hemispheres(df):
     hemi_records = []
     for _, row in df.iterrows():
-        for side, col in [("R", "ERICA_RIGHT"), ("L", "ERICA_LEFT")]:
+        for side, erica_col, mta_col, side_id in [
+            ("R", "ERICA_RIGHT", "MTA_RIGHT", 0.0),
+            ("L", "ERICA_LEFT", "MTA_LEFT", 1.0),
+        ]:
             item = row.to_dict()
             item["side"] = side
-            item["label"] = int(row[col])
+            item["side_id"] = side_id
+            item["label"] = int(row[erica_col])
+            item["mta_label"] = _parse_int_or_ignore(row.get(mta_col, -1))
+            item["gca_label"] = _parse_int_or_ignore(row.get("GCA", -1))
+            item["pa_label"] = _parse_int_or_ignore(row.get("PA", -1))
             hemi_records.append(item)
     return pd.DataFrame(hemi_records)
 
@@ -65,19 +177,49 @@ def oversample_to_max_class(df, seed=42):
     for label_val, group_df in df.groupby("label"):
         n_missing = max_count - len(group_df)
         if n_missing > 0:
-            # Keep all original rows + sample the remaining difference with replacement
-            extra_rows = group_df.sample(n=n_missing, replace=True, random_state=seed + int(label_val))
+            extra_rows = group_df.sample(
+                n=n_missing, replace=True, random_state=seed + int(label_val)
+            )
             balanced_parts.append(pd.concat([group_df, extra_rows], ignore_index=True))
         else:
             balanced_parts.append(group_df)
 
-    # Combine and shuffle rows
     balanced_df = (
         pd.concat(balanced_parts, ignore_index=True)
         .sample(frac=1.0, random_state=seed)
         .reset_index(drop=True)
     )
     return balanced_df
+
+
+def summarize_dataframe(df, name="Split"):
+    counts = df["label"].value_counts().sort_index().to_dict()
+    n_subj = df["subject_id"].nunique() if "subject_id" in df.columns else -1
+    subj_str = f", subjects={n_subj}" if n_subj >= 0 else ""
+    return f"{name}: n={len(df)}{subj_str}, classes={counts}"
+
+
+class PadToSquare:
+    """
+    Pads a rectangular PIL image symmetrically to a square with constant fill (default 0)
+    so resizing does not stretch anatomical structures like the entorhinal cortex.
+    """
+
+    def __init__(self, fill=0):
+        self.fill = fill
+
+    def __call__(self, img):
+        w, h = img.size
+        if w == h:
+            return img
+        side = max(w, h)
+        pad_left = (side - w) // 2
+        pad_top = (side - h) // 2
+        pad_right = side - w - pad_left
+        pad_bottom = side - h - pad_top
+        return ImageOps.expand(
+            img, border=(pad_left, pad_top, pad_right, pad_bottom), fill=self.fill
+        )
 
 
 class ZScoreNormalize:
@@ -127,33 +269,69 @@ class RandomGamma:
 
 
 class BrainHemisphereDataset(Dataset):
-    def __init__(self, dataframe, transform=None):
+    def __init__(
+        self,
+        dataframe,
+        transform=None,
+        return_aux=False,
+        cache_images=False,
+    ):
         self.df = dataframe.reset_index(drop=True)
         self.transform = transform
+        self.return_aux = return_aux
+        self.cache_images = cache_images
+        self._cache = {}
+
+        if self.cache_images:
+            for path in self.df["image_path"].unique():
+                with Image.open(path) as im:
+                    self._cache[path] = im.convert("RGB").crop(config.CROP_BOX)
 
     def __len__(self):
         return len(self.df)
 
+    def _load_cropped(self, path):
+        if self.cache_images and path in self._cache:
+            return self._cache[path]
+        with Image.open(path) as im:
+            return im.convert("RGB").crop(config.CROP_BOX)
+
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
-        img = Image.open(row["image_path"]).convert("RGB").crop(config.CROP_BOX)
+        img = self._load_cropped(row["image_path"])
 
         w, h = img.size
         mid_x = w // 2
 
+        # Symmetric width crops for odd-width boxes (e.g., 369 -> both 184px wide)
         if row["side"] == "R":
             hemi_img = img.crop((0, 0, mid_x, h))
         else:
-            hemi_img = ImageOps.mirror(img.crop((mid_x, 0, w, h)))
+            hemi_img = ImageOps.mirror(img.crop((w - mid_x, 0, w, h)))
 
         if self.transform:
             hemi_img = self.transform(hemi_img)
 
         label = torch.tensor(int(row["label"]), dtype=torch.long)
-        return hemi_img, label, row["side"], row["File"]
+
+        if not self.return_aux:
+            return hemi_img, label, row["side"], row["File"]
+
+        aux = {
+            "mta": torch.tensor(int(row.get("mta_label", -1)), dtype=torch.long),
+            "gca": torch.tensor(int(row.get("gca_label", -1)), dtype=torch.long),
+            "pa": torch.tensor(int(row.get("pa_label", -1)), dtype=torch.long),
+            "meta": torch.tensor(
+                [float(row.get("side_id", 0.0)), float(row.get("slice_norm", 0.5))],
+                dtype=torch.float32,
+            ),
+        }
+        return hemi_img, label, row["side"], row["File"], aux
 
 
-def get_transforms(backbone="radimagenet_resnet50"):
+def get_transforms(backbone="radimagenet_resnet50", pad_to_square=None):
+    if pad_to_square is None:
+        pad_to_square = config.PAD_TO_SQUARE
     target_size = (config.IMG_SIZE, config.IMG_SIZE)
 
     if backbone == "biomedclip":
@@ -171,84 +349,163 @@ def get_transforms(backbone="radimagenet_resnet50"):
     else:
         norm_step = ZScoreNormalize()
 
+    geom_prefix = [PadToSquare(fill=0)] if pad_to_square else []
+
     # ForegroundGaussianNoise and RandomGamma are applied BEFORE norm_step
     # while background pixels are strictly ~0.0 in [0, 1] range.
-    train_tfms = transforms.Compose([
-        transforms.Resize(target_size),
-        transforms.RandomAffine(
-            degrees=8,
-            translate=(0.04, 0.04),
-            scale=(0.95, 1.05),
-        ),
-        transforms.RandomApply([transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 0.8))], p=0.25),
-        transforms.ToTensor(),
-        RandomGamma(gamma_range=(0.85, 1.15), p=0.5),
-        ForegroundGaussianNoise(std=0.02, p=0.5),
-        norm_step,
-    ])
+    train_tfms = transforms.Compose(
+        geom_prefix
+        + [
+            transforms.Resize(target_size),
+            transforms.RandomAffine(
+                degrees=8,
+                translate=(0.04, 0.04),
+                scale=(0.95, 1.05),
+            ),
+            transforms.RandomApply(
+                [transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 0.8))], p=0.25
+            ),
+            transforms.ToTensor(),
+            RandomGamma(gamma_range=(0.85, 1.15), p=0.5),
+            ForegroundGaussianNoise(std=0.02, p=0.5),
+            norm_step,
+        ]
+    )
 
-    val_tfms = transforms.Compose([
-        transforms.Resize(target_size),
-        transforms.ToTensor(),
-        norm_step,
-    ])
+    val_tfms = transforms.Compose(
+        geom_prefix
+        + [
+            transforms.Resize(target_size),
+            transforms.ToTensor(),
+            norm_step,
+        ]
+    )
 
     return train_tfms, val_tfms
 
 
-def stratified_group_holdout(full_df, test_size=0.15):
+def stratified_group_holdout(full_df, test_size=0.15, seed=None):
+    seed = config.RANDOM_SEED if seed is None else seed
     n_splits = max(2, round(1.0 / test_size))
-    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
+    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     strat_col = "strat_key" if "strat_key" in full_df.columns else "min_stage"
     train_idx, test_idx = next(
         sgkf.split(full_df, y=full_df[strat_col], groups=full_df["subject_id"])
     )
-    return full_df.iloc[train_idx].reset_index(drop=True), full_df.iloc[test_idx].reset_index(drop=True)
+    return (
+        full_df.iloc[train_idx].reset_index(drop=True),
+        full_df.iloc[test_idx].reset_index(drop=True),
+    )
 
 
-def get_train_test_dataloaders(test_size=0.15, backbone="radimagenet_resnet50", oversample=True):
-    full_df = load_matched_records()
-    train_tfms, val_tfms = get_transforms(backbone=backbone)
+def _make_loader(
+    dataset,
+    batch_size,
+    shuffle,
+    num_workers=0,
+    seed=None,
+):
+    use_pin = torch.cuda.is_available()
+    kwargs = {
+        "batch_size": batch_size,
+        "shuffle": shuffle,
+        "num_workers": num_workers,
+        "pin_memory": use_pin,
+    }
+    if num_workers > 0:
+        kwargs["persistent_workers"] = True
+        kwargs["worker_init_fn"] = make_worker_init_fn(
+            config.RANDOM_SEED if seed is None else seed
+        )
+    if shuffle and seed is not None:
+        g = torch.Generator()
+        g.manual_seed(seed)
+        kwargs["generator"] = g
+    return DataLoader(dataset, **kwargs)
 
-    raw_train_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size)
+
+def get_train_test_dataloaders(
+    test_size=0.15,
+    backbone="radimagenet_resnet50",
+    oversample=False,
+    pad_to_square=None,
+    return_aux=False,
+    cache_images=False,
+    batch_size=None,
+    num_workers=None,
+    seed=None,
+):
+    seed = config.RANDOM_SEED if seed is None else seed
+    bs = config.BATCH_SIZE if batch_size is None else batch_size
+    nw = config.NUM_WORKERS if num_workers is None else num_workers
+
+    full_df = load_matched_records(n_splits=max(2, round(1.0 / test_size)))
+    train_tfms, val_tfms = get_transforms(backbone=backbone, pad_to_square=pad_to_square)
+
+    raw_train_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size, seed=seed)
     train_df = expand_hemispheres(raw_train_df)
     test_df = expand_hemispheres(raw_test_df)
 
     if oversample:
         before_counts = train_df["label"].value_counts().sort_index().to_dict()
-        train_df = oversample_to_max_class(train_df, seed=config.RANDOM_SEED)
+        train_df = oversample_to_max_class(train_df, seed=seed)
         after_counts = train_df["label"].value_counts().sort_index().to_dict()
         print(f"Oversampled Train Class Counts: {before_counts} -> {after_counts}")
 
-    print(f"Train Hemispheres: {len(train_df)} | Test Hemispheres: {len(test_df)}")
-
-    train_loader = DataLoader(
-        BrainHemisphereDataset(train_df, train_tfms),
-        batch_size=config.BATCH_SIZE,
-        shuffle=True,
+    print(
+        f"{summarize_dataframe(train_df, 'Train')} | "
+        f"{summarize_dataframe(test_df, 'Test')}"
     )
-    test_loader = DataLoader(
-        BrainHemisphereDataset(test_df, val_tfms),
-        batch_size=config.BATCH_SIZE,
+
+    train_loader = _make_loader(
+        BrainHemisphereDataset(train_df, train_tfms, return_aux=return_aux, cache_images=cache_images),
+        batch_size=bs,
+        shuffle=True,
+        num_workers=nw,
+        seed=seed,
+    )
+    test_loader = _make_loader(
+        BrainHemisphereDataset(test_df, val_tfms, return_aux=return_aux, cache_images=cache_images),
+        batch_size=bs,
         shuffle=False,
+        num_workers=nw,
+        seed=seed,
     )
     return train_loader, test_loader
 
 
-def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resnet50", oversample=True):
-    full_df = load_matched_records()
-    train_tfms, val_tfms = get_transforms(backbone=backbone)
+def get_kfold_dataloaders(
+    n_splits=5,
+    test_size=0.15,
+    backbone="radimagenet_resnet50",
+    oversample=False,
+    pad_to_square=None,
+    return_aux=False,
+    cache_images=False,
+    batch_size=None,
+    num_workers=None,
+    seed=None,
+):
+    seed = config.RANDOM_SEED if seed is None else seed
+    bs = config.BATCH_SIZE if batch_size is None else batch_size
+    nw = config.NUM_WORKERS if num_workers is None else num_workers
 
-    train_val_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size)
+    full_df = load_matched_records(n_splits=n_splits)
+    train_tfms, val_tfms = get_transforms(backbone=backbone, pad_to_square=pad_to_square)
+
+    train_val_df, raw_test_df = stratified_group_holdout(full_df, test_size=test_size, seed=seed)
     test_df = expand_hemispheres(raw_test_df)
+    print(f"Held-out {summarize_dataframe(test_df, 'Test')}")
 
-    test_loader = DataLoader(
-        BrainHemisphereDataset(test_df, val_tfms),
-        batch_size=config.BATCH_SIZE,
+    test_loader = _make_loader(
+        BrainHemisphereDataset(test_df, val_tfms, return_aux=return_aux, cache_images=cache_images),
+        batch_size=bs,
         shuffle=False,
+        num_workers=nw,
+        seed=seed,
     )
 
-    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=config.RANDOM_SEED)
+    sgkf = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=seed)
     strat_col = "strat_key" if "strat_key" in train_val_df.columns else "min_stage"
     folds = []
 
@@ -261,26 +518,35 @@ def get_kfold_dataloaders(n_splits=5, test_size=0.15, backbone="radimagenet_resn
 
         if oversample:
             before_counts = raw_train_df["label"].value_counts().sort_index().to_dict()
-            raw_train_df = oversample_to_max_class(
-                raw_train_df, seed=config.RANDOM_SEED + fold
-            )
+            raw_train_df = oversample_to_max_class(raw_train_df, seed=seed + fold)
             after_counts = raw_train_df["label"].value_counts().sort_index().to_dict()
             print(
                 f"Fold {fold}: Oversampled Train {before_counts} -> {after_counts} "
-                f"(Total={len(raw_train_df)}) | Val Hemispheres={len(val_df)}"
+                f"(Total={len(raw_train_df)}) | {summarize_dataframe(val_df, 'Val')}"
             )
         else:
-            print(f"Fold {fold}: Train Hemispheres={len(raw_train_df)} | Val Hemispheres={len(val_df)}")
+            print(
+                f"Fold {fold}: {summarize_dataframe(raw_train_df, 'Train')} | "
+                f"{summarize_dataframe(val_df, 'Val')}"
+            )
 
-        train_loader = DataLoader(
-            BrainHemisphereDataset(raw_train_df, train_tfms),
-            batch_size=config.BATCH_SIZE,
+        train_loader = _make_loader(
+            BrainHemisphereDataset(
+                raw_train_df, train_tfms, return_aux=return_aux, cache_images=cache_images
+            ),
+            batch_size=bs,
             shuffle=True,
+            num_workers=nw,
+            seed=seed + fold,
         )
-        val_loader = DataLoader(
-            BrainHemisphereDataset(val_df, val_tfms),
-            batch_size=config.BATCH_SIZE,
+        val_loader = _make_loader(
+            BrainHemisphereDataset(
+                val_df, val_tfms, return_aux=return_aux, cache_images=cache_images
+            ),
+            batch_size=bs,
             shuffle=False,
+            num_workers=nw,
+            seed=seed + fold,
         )
         folds.append((fold, train_loader, val_loader))
 
