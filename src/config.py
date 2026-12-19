@@ -1,6 +1,8 @@
+import os
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+_env_root = os.environ.get("RESEARCH_MRI_ROOT")
+ROOT_DIR = Path(_env_root).expanduser().resolve() if _env_root else Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
 CSV_PATH = DATA_DIR / "50-001_alisa.csv"
 IMAGES_DIR = DATA_DIR / "50-001"
