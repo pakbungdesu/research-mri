@@ -328,6 +328,86 @@ class BrainHemisphereDataset(Dataset):
         }
         return hemi_img, label, row["side"], row["File"], aux
 
+def prepare_full_slice_df(df, label_agg="max"):
+    """
+    Prepares 1 row per scan (no hemisphere splitting) with side='FULL'
+    and a single combined label from ERICA_RIGHT and ERICA_LEFT.
+    """
+    out = df.copy().reset_index(drop=True)
+    out["side"] = "FULL"
+    out["side_id"] = 0.5
+
+    if label_agg == "max":
+        out["label"] = out[["ERICA_RIGHT", "ERICA_LEFT"]].max(axis=1).astype(int)
+    elif label_agg == "min":
+        out["label"] = out[["ERICA_RIGHT", "ERICA_LEFT"]].min(axis=1).astype(int)
+    elif label_agg == "mean":
+        out["label"] = (
+            out[["ERICA_RIGHT", "ERICA_LEFT"]].mean(axis=1).round().astype(int)
+        )
+    else:
+        raise ValueError(f"Unsupported label_agg: {label_agg!r}. Use 'max', 'min', or 'mean'.")
+
+    out["mta_label"] = out[["MTA_RIGHT", "MTA_LEFT"]].max(axis=1).astype(int)
+    out["gca_label"] = out["GCA"].astype(int)
+    out["pa_label"] = out["PA"].astype(int)
+    return out
+
+
+class BrainFullSliceDataset(Dataset):
+    """Loads full brain slices without splitting into L/R hemispheres or mirroring."""
+
+    def __init__(
+        self,
+        dataframe,
+        transform=None,
+        return_aux=False,
+        cache_images=False,
+        use_crop_box=True,
+    ):
+        self.df = dataframe.reset_index(drop=True)
+        self.transform = transform
+        self.return_aux = return_aux
+        self.cache_images = cache_images
+        self.use_crop_box = use_crop_box
+        self._cache = {}
+
+        if self.cache_images:
+            for path in self.df["image_path"].unique():
+                self._cache[path] = self._open_image(path)
+
+    def _open_image(self, path):
+        with Image.open(path) as im:
+            img = im.convert("RGB")
+            return img.crop(config.CROP_BOX) if self.use_crop_box else img
+
+    def __len__(self):
+        return len(self.df)
+
+    def __getitem__(self, idx):
+        row = self.df.iloc[idx]
+        path = row["image_path"]
+        img = self._cache[path] if (self.cache_images and path in self._cache) else self._open_image(path)
+
+        if self.transform:
+            img = self.transform(img)
+
+        label = torch.tensor(int(row["label"]), dtype=torch.long)
+
+        if not self.return_aux:
+            return img, label, row["side"], row["File"]
+
+        aux = {
+            "mta": torch.tensor(int(row.get("mta_label", -1)), dtype=torch.long),
+            "gca": torch.tensor(int(row.get("gca_label", -1)), dtype=torch.long),
+            "pa": torch.tensor(int(row.get("pa_label", -1)), dtype=torch.long),
+            "meta": torch.tensor(
+                [float(row.get("side_id", 0.5)), float(row.get("slice_norm", 0.5))],
+                dtype=torch.float32,
+            ),
+        }
+        return img, label, row["side"], row["File"], aux
+
 
 def get_transforms(backbone="radimagenet_resnet50", pad_to_square=None):
     if pad_to_square is None:
@@ -567,15 +647,10 @@ def get_test_dataloader(
     seed=None,
     strict_filename_match=True,
     verbose=True,
+    full_slice=False,
+    label_agg="max",
+    use_crop_box=True,
 ):
-    """
-    Prepares the internal MRI dataset as a non-shuffled evaluation DataLoader.
-
-    - holdout_only=False (default): uses ALL matched internal scans (useful for
-      evaluating models trained on external datasets such as Kaggle/Hugging Face).
-    - holdout_only=True: uses only the subject-grouped held-out test split matching
-      get_kfold_dataloaders / get_train_test_dataloaders.
-    """
     seed = config.RANDOM_SEED if seed is None else seed
     bs = config.BATCH_SIZE if batch_size is None else batch_size
     nw = config.NUM_WORKERS if num_workers is None else num_workers
@@ -588,27 +663,42 @@ def get_test_dataloader(
         strict_filename_match=strict_filename_match,
         verbose=verbose,
     )
-    if holdout_only:
-        _, eval_df = stratified_group_holdout(full_df, test_size=test_size, seed=seed)
-    else:
-        eval_df = full_df
-
-    test_df = expand_hemispheres(eval_df)
-    if verbose:
-        split_name = "Held-out Test" if holdout_only else "Full Internal Test"
-        print(summarize_dataframe(test_df, split_name))
+    eval_df = (
+        stratified_group_holdout(full_df, test_size=test_size, seed=seed)[1]
+        if holdout_only
+        else full_df
+    )
 
     _, val_tfms = get_transforms(backbone=backbone, pad_to_square=pad_to_square)
-    test_loader = _make_loader(
-        BrainHemisphereDataset(
+
+    if full_slice:
+        test_df = prepare_full_slice_df(eval_df, label_agg=label_agg)
+        dataset = BrainFullSliceDataset(
             test_df,
             transform=val_tfms,
             return_aux=return_aux,
             cache_images=cache_images,
-        ),
+            use_crop_box=use_crop_box,
+        )
+    else:
+        test_df = expand_hemispheres(eval_df)
+        dataset = BrainHemisphereDataset(
+            test_df,
+            transform=val_tfms,
+            return_aux=return_aux,
+            cache_images=cache_images,
+        )
+
+    if verbose:
+        mode = "Full-Slice" if full_slice else "Hemisphere"
+        split_name = f"Held-out {mode} Test" if holdout_only else f"Full Internal {mode} Test"
+        print(summarize_dataframe(test_df, split_name))
+
+    return _make_loader(
+        dataset,
         batch_size=bs,
         shuffle=False,
         num_workers=nw,
         seed=seed,
     )
-    return test_loader
+
