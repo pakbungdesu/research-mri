@@ -551,3 +551,64 @@ def get_kfold_dataloaders(
         folds.append((fold, train_loader, val_loader))
 
     return folds, test_loader
+
+
+def get_test_dataloader(
+    backbone="radimagenet_resnet50",
+    csv_path=None,
+    images_dir=None,
+    holdout_only=False,
+    test_size=0.15,
+    pad_to_square=None,
+    return_aux=False,
+    cache_images=False,
+    batch_size=None,
+    num_workers=None,
+    seed=None,
+    strict_filename_match=True,
+    verbose=True,
+):
+    """
+    Prepares the internal MRI dataset as a non-shuffled evaluation DataLoader.
+
+    - holdout_only=False (default): uses ALL matched internal scans (useful for
+      evaluating models trained on external datasets such as Kaggle/Hugging Face).
+    - holdout_only=True: uses only the subject-grouped held-out test split matching
+      get_kfold_dataloaders / get_train_test_dataloaders.
+    """
+    seed = config.RANDOM_SEED if seed is None else seed
+    bs = config.BATCH_SIZE if batch_size is None else batch_size
+    nw = config.NUM_WORKERS if num_workers is None else num_workers
+    n_splits = max(2, round(1.0 / test_size)) if holdout_only else 5
+
+    full_df = load_matched_records(
+        csv_path=csv_path,
+        images_dir=images_dir,
+        n_splits=n_splits,
+        strict_filename_match=strict_filename_match,
+        verbose=verbose,
+    )
+    if holdout_only:
+        _, eval_df = stratified_group_holdout(full_df, test_size=test_size, seed=seed)
+    else:
+        eval_df = full_df
+
+    test_df = expand_hemispheres(eval_df)
+    if verbose:
+        split_name = "Held-out Test" if holdout_only else "Full Internal Test"
+        print(summarize_dataframe(test_df, split_name))
+
+    _, val_tfms = get_transforms(backbone=backbone, pad_to_square=pad_to_square)
+    test_loader = _make_loader(
+        BrainHemisphereDataset(
+            test_df,
+            transform=val_tfms,
+            return_aux=return_aux,
+            cache_images=cache_images,
+        ),
+        batch_size=bs,
+        shuffle=False,
+        num_workers=nw,
+        seed=seed,
+    )
+    return test_loader
