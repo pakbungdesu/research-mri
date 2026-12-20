@@ -899,6 +899,7 @@ def train(
     exp_name=None,
     external_source=None,
     external_root=None,
+    kaggle_dataset=None,
     split_hemispheres=False,
 ):
     if imbalance_mode not in VALID_IMBALANCE_MODES:
@@ -963,6 +964,7 @@ def train(
         "pad_to_square": pad_to_square,
         "seed": seed,
         "external_source": external_source,
+        "kaggle_dataset": kaggle_dataset,
         "split_hemispheres": split_hemispheres,
     }
     _save_json(run_config, run_dir / "config.json")
@@ -983,6 +985,7 @@ def train(
             num_workers=0 if num_workers is None else num_workers,
             seed=seed,
             pad_to_square=pad_to_square,
+            kaggle_dataset=kaggle_dataset,
         )
         ckpt_path = config.CHECKPOINT_DIR / f"{exp_name}_best.pth"
         best_qwk, val_probs, val_targets, val_sides, val_files = _train(
@@ -1216,6 +1219,12 @@ def parse_args():
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--external-source", choices=["kaggle", "mendeley", "huggingface"], default=None)
     parser.add_argument("--external-root", type=str, default=None)
+    parser.add_argument(
+        "--kaggle-dataset",
+        type=str,
+        default=None,
+        help="Kaggle dataset slug to auto-download via kagglehub when --external-root is omitted.",
+    )
     parser.add_argument("--split-hemispheres", action="store_true")
     parser.add_argument("--n-bootstrap", type=int, default=1000)
     return parser.parse_args()
@@ -1264,6 +1273,7 @@ def main():
                 num_workers=0 if args.num_workers is None else args.num_workers,
                 seed=args.seed,
                 pad_to_square=pad_to_square,
+                kaggle_dataset=args.kaggle_dataset,
             )
         elif use_validation:
             _, test_loader = get_kfold_dataloaders(
@@ -1339,6 +1349,7 @@ def main():
         exp_name=args.exp_name,
         external_source=args.external_source,
         external_root=args.external_root,
+        kaggle_dataset=args.kaggle_dataset,
         split_hemispheres=args.split_hemispheres,
     )
 

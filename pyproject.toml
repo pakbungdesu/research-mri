@@ -21,7 +21,8 @@ dependencies = [
 [project.optional-dependencies]
 biomedclip = ["open-clip-torch>=2.24"]
 hf = ["datasets>=2.18"]
-all = ["open-clip-torch>=2.24", "datasets>=2.18"]
+kaggle = ["kagglehub>=0.2"]
+all = ["open-clip-torch>=2.24", "datasets>=2.18", "kagglehub>=0.2"]
 
 [project.scripts]
 research-mri-train = "src.train:main"

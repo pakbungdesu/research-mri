@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import pandas as pd
 import torch
 from PIL import Image, ImageOps
@@ -7,23 +8,62 @@ from torch.utils.data import DataLoader, Dataset
 from src import config
 from src.dataset import get_transforms, make_worker_init_fn, oversample_to_max_class
 
+DEFAULT_KAGGLE_DATASET = "pashacqu/alzheimers-dataset-4-class-of-images"
+SUPPORTED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"}
+
+# Normalized (lowercase, stripped of spaces/underscores/hyphens) folder name -> Ordinal Label
+_CANONICAL_FOLDER_TO_ORDINAL = {
+    "nondemented": 0,
+    "nondementia": 0,
+    "noimpairment": 0,
+    "nonimpairment": 0,
+    "verymilddemented": 1,
+    "verymilddementia": 1,
+    "verymildimpairment": 1,
+    "milddemented": 2,
+    "milddementia": 2,
+    "mildimpairment": 2,
+    "moderatedemented": 3,
+    "moderatedementia": 3,
+    "moderateimpairment": 3,
+}
+
 # Folder-name -> Strict Ordinal Label (0 < 1 < 2 < 3)
 # NOTE: External Kaggle/Mendeley/HF Alzheimer MRI datasets contain AXIAL slices
 # labeled by clinical dementia severity (CDR-like), NOT coronal ERICA atrophy scores.
 FOLDER_TO_ORDINAL = {
     "nondemented": 0,
+    "NonDemented": 0,
     "non demented": 0,
     "non_demented": 0,
+    "non-demented": 0,
     "verymilddemented": 1,
+    "VeryMildDemented": 1,
     "very mild demented": 1,
     "very_mild_demented": 1,
+    "very-mild-demented": 1,
     "milddemented": 2,
+    "MildDemented": 2,
     "mild demented": 2,
     "mild_demented": 2,
+    "mild-demented": 2,
     "moderatedemented": 3,
+    "ModerateDemented": 3,
     "moderate demented": 3,
     "moderate_demented": 3,
+    "moderate-demented": 3,
 }
+
+
+def _normalize_folder_name(name):
+    return re.sub(r"[\s_\-]+", "", name.strip().lower())
+
+
+def _resolve_ordinal_label(folder_name):
+    raw_key = folder_name.strip().lower()
+    if raw_key in FOLDER_TO_ORDINAL:
+        return FOLDER_TO_ORDINAL[raw_key]
+    return _CANONICAL_FOLDER_TO_ORDINAL.get(_normalize_folder_name(folder_name))
 
 # Hugging Face Falah/Alzheimer_MRI raw integer -> Strict Ordinal Label
 # Raw HF: 0=Mild, 1=Moderate, 2=Non, 3=VeryMild
@@ -34,8 +74,16 @@ HF_TO_ORDINAL = {
     1: 3,  # Moderate_Demented -> 3
 }
 
-_TEST_DIR_TOKENS = {"test", "testing", "original", "originaldataset", "original_dataset"}
-_VAL_DIR_TOKENS = {"val", "valid", "validation"}
+_TEST_DIR_TOKENS = {
+    "test",
+    "testing",
+    "testset",
+    "test_set",
+    "original",
+    "originaldataset",
+    "original_dataset",
+}
+_VAL_DIR_TOKENS = {"val", "valid", "validation", "valset", "val_set"}
 
 
 def _classify_split_from_parts(parts):
@@ -113,11 +161,13 @@ def _scan_folder_dataset(root_dir):
         raise FileNotFoundError(f"External dataset root_dir does not exist: {root}")
 
     splits = {"train": [], "val": [], "test": []}
+    unmatched_dirs = set()
     for img_path in sorted(root.rglob("*")):
-        if img_path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        if not img_path.is_file() or img_path.suffix.lower() not in SUPPORTED_IMAGE_EXTS:
             continue
-        folder_key = img_path.parent.name.strip().lower()
-        if folder_key not in FOLDER_TO_ORDINAL:
+        label = _resolve_ordinal_label(img_path.parent.name)
+        if label is None:
+            unmatched_dirs.add(str(img_path.parent.relative_to(root)))
             continue
 
         rel_parts = img_path.relative_to(root).parts
@@ -126,9 +176,16 @@ def _scan_folder_dataset(root_dir):
             "File": str(img_path.relative_to(root).with_suffix("")),
             "image_path": str(img_path),
             "pil_image": None,
-            "label": FOLDER_TO_ORDINAL[folder_key],
+            "label": label,
             "side": "FULL",
         })
+
+    if not splits["train"] and unmatched_dirs:
+        sample = sorted(unmatched_dirs)[:10]
+        print(
+            f"[WARNING] No matching class folders found under {root}. "
+            f"Unmatched image directories (up to 10): {sample}"
+        )
 
     train_df = pd.DataFrame(splits["train"])
     val_df = pd.DataFrame(splits["val"])
@@ -155,6 +212,21 @@ def _scan_folder_dataset(root_dir):
             )
 
     return train_df, val_df, test_df
+
+
+def download_kaggle_dataset(dataset_slug=DEFAULT_KAGGLE_DATASET):
+    """Downloads a Kaggle dataset using kagglehub and returns the local root Path."""
+    try:
+        import kagglehub
+    except ImportError as exc:
+        raise ImportError(
+            "kagglehub is required to auto-download Kaggle datasets. "
+            "Install it with `pip install kagglehub` (or pass --external-root)."
+        ) from exc
+
+    path = Path(kagglehub.dataset_download(dataset_slug))
+    print(f"[kaggle] Downloaded '{dataset_slug}' to: {path}")
+    return path
 
 
 def _load_hf_falah():
@@ -208,6 +280,7 @@ def get_external_dataloaders(
     num_workers=0,
     seed=None,
     pad_to_square=None,
+    kaggle_dataset=None,
 ):
     """
     Loads external Alzheimer MRI datasets (Kaggle, Mendeley, Hugging Face).
@@ -227,7 +300,13 @@ def get_external_dataloaders(
 
     if source in ("kaggle", "mendeley"):
         if root_dir is None:
-            raise ValueError(f"root_dir is required for source='{source}'")
+            if source == "kaggle" and kaggle_dataset:
+                root_dir = download_kaggle_dataset(kaggle_dataset)
+            else:
+                raise ValueError(
+                    f"root_dir is required for source='{source}'"
+                    + (" (or pass kaggle_dataset=...)" if source == "kaggle" else "")
+                )
         full_train_df, explicit_val_df, test_df = _scan_folder_dataset(root_dir)
     elif source == "huggingface":
         full_train_df, explicit_val_df, test_df = _load_hf_falah()
