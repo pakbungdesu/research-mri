@@ -8,6 +8,106 @@ from torchvision import models
 from src import config
 
 VALID_LOSS_TYPES = ("coral", "corn", "soft_ce", "regression")
+DEFAULT_BIOMEDCLIP_MODEL_ID = "hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224"
+DEFAULT_OPENAI_CLIP_MODEL = "ViT-B-16"
+
+# Domain-specific zero-shot text prompts aligned with ordinal stages (0 < 1 < 2 < 3).
+DEFAULT_ERICA_CLASS_DESCRIPTIONS = [
+    "normal entorhinal cortex with no atrophy and normal collateral sulcus",
+    "mild entorhinal cortex atrophy with slight widening of the collateral sulcus",
+    "moderate entorhinal cortex atrophy with obvious widening of the collateral sulcus and mild tentorial separation",
+    "severe entorhinal cortex atrophy with marked widening of the collateral sulcus and wide space from the tentorium",
+]
+DEFAULT_ERICA_PROMPT_TEMPLATES = [
+    "A coronal T1-weighted brain MRI showing {}.",
+    "A coronal brain MRI slice demonstrating {}.",
+    "Medical brain MRI imaging of medial temporal lobe with {}.",
+]
+
+DEFAULT_DEMENTIA_CLASS_DESCRIPTIONS = [
+    "a normal healthy brain with no dementia and no cortical atrophy",
+    "very mild dementia with subtle early brain atrophy",
+    "mild dementia with mild to moderate hippocampal and cortical atrophy",
+    "moderate dementia with pronounced cortical atrophy and enlarged ventricles",
+]
+DEFAULT_DEMENTIA_PROMPT_TEMPLATES = [
+    "An axial brain MRI scan showing {}.",
+    "A brain MRI image of a patient with {}.",
+    "T1-weighted brain MRI demonstrating {}.",
+]
+
+
+def build_default_prompts(prompt_set="erica", num_classes=4):
+    """
+    Returns a list of length `num_classes`, where each entry is a list of
+    natural-language prompt strings for zero-shot prompt ensembling.
+    """
+    if prompt_set == "erica":
+        descriptions = DEFAULT_ERICA_CLASS_DESCRIPTIONS
+        templates = DEFAULT_ERICA_PROMPT_TEMPLATES
+    elif prompt_set == "dementia":
+        descriptions = DEFAULT_DEMENTIA_CLASS_DESCRIPTIONS
+        templates = DEFAULT_DEMENTIA_PROMPT_TEMPLATES
+    else:
+        raise ValueError(f"Unknown prompt_set={prompt_set!r}. Choose from ('erica', 'dementia').")
+
+    if num_classes != len(descriptions):
+        raise ValueError(
+            f"Default prompt_set={prompt_set!r} defines {len(descriptions)} classes, "
+            f"but num_classes={num_classes}. Pass explicit class_prompts instead."
+        )
+
+    return [[tmpl.format(desc) for tmpl in templates] for desc in descriptions]
+
+
+def _unfreeze_visual_blocks(visual, unfreeze_blocks):
+    """
+    Freezes all parameters in a CLIP visual encoder, then optionally unfreezes
+    the last `unfreeze_blocks` transformer blocks and final norm/projection.
+    Supports both timm-backed encoders (BiomedCLIP) and open_clip ViT encoders (OpenAI CLIP).
+    """
+    for param in visual.parameters():
+        param.requires_grad = False
+
+    if unfreeze_blocks <= 0:
+        return
+
+    # timm-backed ViT (e.g., BiomedCLIP)
+    if hasattr(visual, "trunk"):
+        for block in visual.trunk.blocks[-unfreeze_blocks:]:
+            for param in block.parameters():
+                param.requires_grad = True
+        if hasattr(visual.trunk, "norm"):
+            for param in visual.trunk.norm.parameters():
+                param.requires_grad = True
+        if hasattr(visual, "head"):
+            for param in visual.head.parameters():
+                param.requires_grad = True
+        return
+
+    # open_clip VisionTransformer (e.g., OpenAI CLIP ViT-B-16, ViT-B-32, ViT-L-14)
+    if hasattr(visual, "transformer") and hasattr(visual.transformer, "resblocks"):
+        for block in visual.transformer.resblocks[-unfreeze_blocks:]:
+            for param in block.parameters():
+                param.requires_grad = True
+        if hasattr(visual, "ln_post"):
+            for param in visual.ln_post.parameters():
+                param.requires_grad = True
+        if hasattr(visual, "proj") and isinstance(visual.proj, nn.Parameter):
+            visual.proj.requires_grad = True
+
+
+def _infer_clip_visual_dim(visual, fallback=512):
+    """Infers output embedding dimension from an open_clip visual encoder."""
+    if hasattr(visual, "output_dim") and isinstance(visual.output_dim, int):
+        return visual.output_dim
+    proj = getattr(visual, "proj", None)
+    if isinstance(proj, torch.Tensor) and proj.ndim == 2:
+        return int(proj.shape[1])
+    head = getattr(visual, "head", None)
+    if head is not None and hasattr(head, "proj") and hasattr(head.proj, "out_features"):
+        return int(head.proj.out_features)
+    return int(fallback)
 
 
 def _validate_num_classes(num_classes):
@@ -277,7 +377,7 @@ class OrdinalBiomedCLIP(nn.Module):
 
         self.num_classes = num_classes
         self.loss_type = loss_type
-        model_id = "hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224"
+        model_id = DEFAULT_BIOMEDCLIP_MODEL_ID
 
         if pretrained:
             clip_model, _, _ = open_clip.create_model_and_transforms(model_id)
@@ -285,24 +385,196 @@ class OrdinalBiomedCLIP(nn.Module):
             clip_model = open_clip.create_model(model_id, pretrained=None)
 
         self.visual = clip_model.visual
+        _unfreeze_visual_blocks(self.visual, unfreeze_blocks)
 
-        # Freeze entire vision encoder first
-        for param in self.visual.parameters():
-            param.requires_grad = False
+        in_features = _infer_clip_visual_dim(self.visual, fallback=512)
+        self.head = OrdinalHead(
+            in_features=in_features,
+            num_classes=num_classes,
+            dropout=dropout,
+            loss_type=loss_type,
+            bias_span=1.0,
+            hidden_dim=128,
+            use_layernorm=True,
+            meta_dim=meta_dim,
+        )
+        self.aux_heads = nn.ModuleDict({
+            task_name: OrdinalHead(
+                in_features=in_features,
+                num_classes=task_classes,
+                dropout=dropout,
+                loss_type="coral",
+                bias_span=1.0,
+                hidden_dim=128,
+                use_layernorm=True,
+                meta_dim=meta_dim,
+            )
+            for task_name, task_classes in (aux_tasks or {}).items()
+        })
 
-        # Unfreeze the last `unfreeze_blocks` transformer blocks + final norm/projection
-        if unfreeze_blocks > 0 and hasattr(self.visual, "trunk"):
-            for block in self.visual.trunk.blocks[-unfreeze_blocks:]:
-                for param in block.parameters():
-                    param.requires_grad = True
-            if hasattr(self.visual.trunk, "norm"):
-                for param in self.visual.trunk.norm.parameters():
-                    param.requires_grad = True
-        if hasattr(self.visual, "head"):
-            for param in self.visual.head.parameters():
-                param.requires_grad = True
+    def extract_features(self, x):
+        return self.visual(x)
 
-        in_features = 512
+    def forward(self, x, meta=None, return_aux=False):
+        feat = self.extract_features(x)
+        logits = self.head(feat, meta=meta)
+        if return_aux and len(self.aux_heads) > 0:
+            aux_logits = {name: head(feat, meta=meta) for name, head in self.aux_heads.items()}
+            return logits, aux_logits
+        return logits
+
+
+class BiomedCLIPZeroShot(nn.Module):
+    """
+    Zero-shot (and optional zero-shot-initialized fine-tuning) BiomedCLIP classifier.
+    Uses PubMedBERT text encoder to compute L2-normalized class prototypes from prompt
+    templates, then classifies MRI images via scaled cosine similarity:
+        logits = logit_scale.exp().clamp(max=100) * (norm(img_feat) @ norm(text_features).T)
+
+    Outputs K class logits (compatible with loss_type='soft_ce').
+    Set `unfreeze_blocks=0, trainable_prototypes=False` for pure zero-shot evaluation.
+    Set `unfreeze_blocks>0` (and optionally `trainable_prototypes=True`) to fine-tune
+    starting from the zero-shot text prototypes.
+    """
+
+    def __init__(
+        self,
+        num_classes=4,
+        unfreeze_blocks=0,
+        pretrained=True,
+        prompt_set="erica",
+        class_prompts=None,
+        trainable_prototypes=False,
+        dropout=0.25,
+        meta_dim=0,
+        aux_tasks=None,
+        context_length=256,
+    ):
+        super().__init__()
+        import open_clip
+
+        _validate_num_classes(num_classes)
+        self.num_classes = num_classes
+        self.loss_type = "soft_ce"
+        self.prompt_set = prompt_set
+        self.meta_dim = meta_dim
+        self.context_length = context_length
+        model_id = DEFAULT_BIOMEDCLIP_MODEL_ID
+
+        if pretrained:
+            clip_model, _, _ = open_clip.create_model_and_transforms(model_id)
+        else:
+            clip_model = open_clip.create_model(model_id, pretrained=None)
+
+        self.visual = clip_model.visual
+        self.logit_scale = nn.Parameter(
+            clip_model.logit_scale.detach().clone(),
+            requires_grad=(unfreeze_blocks > 0 or trainable_prototypes),
+        )
+        embed_dim = _infer_clip_visual_dim(self.visual, fallback=512)
+
+        if pretrained:
+            prompts_by_class = (
+                class_prompts
+                if class_prompts is not None
+                else build_default_prompts(prompt_set=prompt_set, num_classes=num_classes)
+            )
+            if len(prompts_by_class) != num_classes:
+                raise ValueError(
+                    f"class_prompts length ({len(prompts_by_class)}) must match num_classes ({num_classes})"
+                )
+            self.class_prompts = prompts_by_class
+            tokenizer = open_clip.get_tokenizer(model_id)
+
+            clip_model.eval()
+            prototypes = []
+            with torch.no_grad():
+                for prompts in prompts_by_class:
+                    if isinstance(prompts, str):
+                        prompts = [prompts]
+                    tokens = tokenizer(prompts, context_length=context_length)
+                    txt_feat = clip_model.encode_text(tokens)
+                    txt_feat = F.normalize(txt_feat.float(), dim=-1)
+                    proto = txt_feat.mean(dim=0)
+                    proto = F.normalize(proto, dim=-1)
+                    prototypes.append(proto)
+            text_prototypes = torch.stack(prototypes, dim=0)
+        else:
+            self.class_prompts = class_prompts
+            text_prototypes = torch.zeros(num_classes, embed_dim, dtype=torch.float32)
+
+        # Release the heavy text encoder after caching prototypes
+        del clip_model
+
+        self.text_features = nn.Parameter(text_prototypes, requires_grad=trainable_prototypes)
+        _unfreeze_visual_blocks(self.visual, unfreeze_blocks)
+
+        self.aux_heads = nn.ModuleDict({
+            task_name: OrdinalHead(
+                in_features=embed_dim,
+                num_classes=task_classes,
+                dropout=dropout,
+                loss_type="coral",
+                bias_span=1.0,
+                hidden_dim=128,
+                use_layernorm=True,
+                meta_dim=meta_dim,
+            )
+            for task_name, task_classes in (aux_tasks or {}).items()
+        })
+
+    def extract_features(self, x):
+        return self.visual(x)
+
+    def forward(self, x, meta=None, return_aux=False):
+        feat = self.extract_features(x)
+        img_feat = F.normalize(feat, dim=-1)
+        txt_feat = F.normalize(self.text_features.to(dtype=img_feat.dtype), dim=-1)
+        scale = self.logit_scale.exp().clamp(max=100.0).to(dtype=img_feat.dtype)
+        logits = scale * (img_feat @ txt_feat.t())
+        if return_aux and len(self.aux_heads) > 0:
+            aux_logits = {name: head(feat, meta=meta) for name, head in self.aux_heads.items()}
+            return logits, aux_logits
+        return logits
+
+
+class OrdinalOpenAICLIP(nn.Module):
+    """
+    OpenAI CLIP vision encoder (default ViT-B/16 with official 'openai' pretrained weights,
+    loaded via open_clip) with the last `unfreeze_blocks` transformer blocks unfrozen
+    and a configurable ordinal head.
+    Pass `pretrained=False` when building the architecture solely to load a saved checkpoint.
+    """
+
+    def __init__(
+        self,
+        num_classes=4,
+        dropout=0.25,
+        unfreeze_blocks=2,
+        pretrained=True,
+        loss_type="coral",
+        model_name=DEFAULT_OPENAI_CLIP_MODEL,
+        meta_dim=0,
+        aux_tasks=None,
+    ):
+        super().__init__()
+        import open_clip
+
+        self.num_classes = num_classes
+        self.loss_type = loss_type
+        self.model_name = model_name
+
+        if pretrained:
+            clip_model, _, _ = open_clip.create_model_and_transforms(
+                model_name, pretrained="openai"
+            )
+        else:
+            clip_model = open_clip.create_model(model_name, pretrained=None)
+
+        self.visual = clip_model.visual
+        _unfreeze_visual_blocks(self.visual, unfreeze_blocks)
+
+        in_features = _infer_clip_visual_dim(self.visual, fallback=512)
         self.head = OrdinalHead(
             in_features=in_features,
             num_classes=num_classes,

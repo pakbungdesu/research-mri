@@ -414,7 +414,7 @@ def get_transforms(backbone="radimagenet_resnet50", pad_to_square=None):
         pad_to_square = config.PAD_TO_SQUARE
     target_size = (config.IMG_SIZE, config.IMG_SIZE)
 
-    if backbone == "biomedclip":
+    if backbone in ("biomedclip", "biomedclip_zeroshot", "clip_openai"):
         # Native BiomedCLIP / OpenAI CLIP normalization stats
         norm_step = transforms.Normalize(
             mean=(0.48145466, 0.4578275, 0.40821073),

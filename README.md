@@ -25,6 +25,15 @@ python -m src.train --backbone radimagenet_resnet50 --eval-test
 # 5-fold CV with BiomedCLIP + multi-task auxiliary heads (MTA/GCA/PA)
 python -m src.train --backbone biomedclip --multi-task --eval-test
 
+# Pure zero-shot BiomedCLIP (medical text prompt ensembling, 0 training epochs)
+python -m src.train --backbone biomedclip_zeroshot --eval-test
+
+# Zero-shot-initialized BiomedCLIP fine-tuning
+python -m src.train --backbone biomedclip_zeroshot --finetune --eval-test
+
+# 5-fold CV with OpenAI CLIP (default ViT-B-16; supports ViT-B-32, ViT-L-14 via --clip-model-name)
+python -m src.train --backbone clip_openai --clip-model-name ViT-B-16 --eval-test
+
 # Compare imbalance handling & alternative ordinal losses
 python -m src.train --backbone resnet18 --imbalance-mode oversample --loss-type coral --eval-test
 python -m src.train --backbone resnet18 --imbalance-mode class_weight --loss-type corn --eval-test

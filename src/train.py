@@ -13,9 +13,12 @@ from src import config
 from src.dataset import get_kfold_dataloaders, get_train_test_dataloaders
 from src.external_datasets import get_external_dataloaders
 from src.model import (
+    BiomedCLIPZeroShot,
     CoralOrdinalLoss,
     CornOrdinalLoss,
+    DEFAULT_OPENAI_CLIP_MODEL,
     OrdinalBiomedCLIP,
+    OrdinalOpenAICLIP,
     OrdinalRadImageNetResNet50,
     OrdinalRegressionLoss,
     OrdinalResNet18,
@@ -28,7 +31,13 @@ from src.model import (
 )
 
 VALID_IMBALANCE_MODES = ("pos_weight", "oversample", "class_weight", "none")
-VALID_BACKBONES = ("radimagenet_resnet50", "biomedclip", "resnet18")
+VALID_BACKBONES = (
+    "radimagenet_resnet50",
+    "biomedclip",
+    "biomedclip_zeroshot",
+    "clip_openai",
+    "resnet18",
+)
 
 
 def seed_everything(seed=42):
@@ -245,6 +254,10 @@ def build_model(
     unfreeze_blocks=2,
     meta_dim=0,
     aux_tasks=None,
+    clip_model_name=DEFAULT_OPENAI_CLIP_MODEL,
+    prompt_set="erica",
+    class_prompts=None,
+    trainable_prototypes=False,
 ):
     if backbone == "biomedclip":
         return OrdinalBiomedCLIP(
@@ -253,6 +266,29 @@ def build_model(
             unfreeze_blocks=unfreeze_blocks,
             pretrained=pretrained,
             loss_type=loss_type,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+        ).to(device)
+    if backbone == "biomedclip_zeroshot":
+        return BiomedCLIPZeroShot(
+            num_classes=num_classes,
+            unfreeze_blocks=unfreeze_blocks,
+            pretrained=pretrained,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            dropout=dropout,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+        ).to(device)
+    if backbone == "clip_openai":
+        return OrdinalOpenAICLIP(
+            num_classes=num_classes,
+            dropout=dropout,
+            unfreeze_blocks=unfreeze_blocks,
+            pretrained=pretrained,
+            loss_type=loss_type,
+            model_name=clip_model_name,
             meta_dim=meta_dim,
             aux_tasks=aux_tasks,
         ).to(device)
@@ -344,25 +380,40 @@ def _evaluate(
 
 
 def _default_dropout(backbone):
-    return 0.25 if backbone == "biomedclip" else 0.3
+    return 0.25 if backbone in ("biomedclip", "biomedclip_zeroshot", "clip_openai") else 0.3
+
+
+def _default_loss_type(backbone):
+    return "soft_ce" if backbone == "biomedclip_zeroshot" else "coral"
 
 
 def _make_optimizer(model, backbone, lr_backbone=None, lr_head=None, weight_decay=None):
     wd = config.WEIGHT_DECAY if weight_decay is None else weight_decay
-    if backbone == "biomedclip":
+    if backbone in ("biomedclip", "clip_openai"):
         bb_lr = 1e-5 if lr_backbone is None else lr_backbone
         hd_lr = 5e-4 if lr_head is None else lr_head
         bb_params = [p for p in model.visual.parameters() if p.requires_grad]
+        hd_params = [p for p in model.head.parameters() if p.requires_grad]
+    elif backbone == "biomedclip_zeroshot":
+        bb_lr = 1e-5 if lr_backbone is None else lr_backbone
+        hd_lr = 5e-4 if lr_head is None else lr_head
+        bb_params = [p for p in model.visual.parameters() if p.requires_grad]
+        hd_params = []
+        if hasattr(model, "logit_scale") and model.logit_scale.requires_grad:
+            hd_params.append(model.logit_scale)
+        if hasattr(model, "text_features") and model.text_features.requires_grad:
+            hd_params.append(model.text_features)
     elif backbone == "radimagenet_resnet50":
         bb_lr = 1e-4 if lr_backbone is None else lr_backbone
         hd_lr = 5e-4 if lr_head is None else lr_head
         bb_params = [p for p in model.backbone.parameters() if p.requires_grad]
+        hd_params = [p for p in model.head.parameters() if p.requires_grad]
     else:
         bb_lr = config.LEARNING_RATE if lr_backbone is None else lr_backbone
         hd_lr = config.LEARNING_RATE if lr_head is None else lr_head
         bb_params = [p for p in model.backbone.parameters() if p.requires_grad]
+        hd_params = [p for p in model.head.parameters() if p.requires_grad]
 
-    hd_params = [p for p in model.head.parameters() if p.requires_grad]
     if hasattr(model, "aux_heads") and len(model.aux_heads) > 0:
         hd_params.extend([p for p in model.aux_heads.parameters() if p.requires_grad])
 
@@ -371,6 +422,8 @@ def _make_optimizer(model, backbone, lr_backbone=None, lr_head=None, weight_deca
         param_groups.append({"params": bb_params, "lr": bb_lr, "weight_decay": wd})
     if hd_params:
         param_groups.append({"params": hd_params, "lr": hd_lr, "weight_decay": wd})
+    if not param_groups:
+        return None
     return torch.optim.AdamW(param_groups)
 
 
@@ -397,6 +450,11 @@ def _train(
     use_meta=False,
     history_rows=None,
     fold_idx=0,
+    clip_model_name=DEFAULT_OPENAI_CLIP_MODEL,
+    prompt_set="erica",
+    class_prompts=None,
+    trainable_prototypes=False,
+    model=None,
 ):
     epochs = config.EPOCHS if epochs is None else epochs
     patience = config.PATIENCE if patience is None else patience
@@ -404,18 +462,23 @@ def _train(
     aux_tasks = config.AUX_TASKS if multi_task else None
     meta_dim = 2 if use_meta else 0
 
-    model = build_model(
-        backbone=backbone,
-        num_classes=config.NUM_CLASSES,
-        dropout=dropout_rate,
-        freeze_early=True,
-        device=device,
-        pretrained=True,
-        loss_type=loss_type,
-        unfreeze_blocks=unfreeze_blocks,
-        meta_dim=meta_dim,
-        aux_tasks=aux_tasks,
-    )
+    if model is None:
+        model = build_model(
+            backbone=backbone,
+            num_classes=config.NUM_CLASSES,
+            dropout=dropout_rate,
+            freeze_early=True,
+            device=device,
+            pretrained=True,
+            loss_type=loss_type,
+            unfreeze_blocks=unfreeze_blocks,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+            clip_model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+        )
 
     # Resolve imbalance handling without double compensation
     class_weights = None
@@ -468,6 +531,45 @@ def _train(
         lr_head=lr_head,
         weight_decay=weight_decay,
     )
+
+    if optimizer is None or epochs <= 0:
+        print(f"  [Zero-Shot] Skipping training for {label} (0 gradient updates).")
+        torch.save(model.state_dict(), ckpt_path)
+        if val_loader is None:
+            return 0.0, None, None, None, None
+        val_loss, val_acc, val_qwk, val_probs, val_targets, val_sides, val_files = _evaluate(
+            model,
+            val_loader,
+            eval_criterion,
+            device,
+            loss_type=loss_type,
+            use_meta=use_meta,
+            return_probs=True,
+        )
+        print(
+            f"  [Zero-Shot] {label} | "
+            f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.2%} | Val QWK: {val_qwk:.4f}"
+        )
+        if history_rows is not None:
+            if loss_type == "soft_ce":
+                pred_cls = val_probs.argmax(axis=1)
+            else:
+                pred_cls = scores_to_predictions(
+                    probs_to_scores(val_probs, loss_type=loss_type),
+                    num_classes=config.NUM_CLASSES,
+                )
+            history_rows.append({
+                "fold": fold_idx,
+                "epoch": 0,
+                "train_loss": float("nan"),
+                "train_acc": float("nan"),
+                "train_qwk": float("nan"),
+                "val_loss": val_loss,
+                "val_acc": val_acc,
+                "val_qwk": val_qwk,
+                "val_unique_preds": len(set(pred_cls.tolist())),
+            })
+        return val_qwk, val_probs, val_targets, val_sides, val_files
 
     warmup_epochs = min(3, max(1, epochs // 10))
     if epochs > warmup_epochs:
@@ -682,7 +784,7 @@ def evaluate_test_ensemble(
     use_flip_tta=False,
     allow_flip_tta=False,
     thresholds=None,
-    loss_type="coral",
+    loss_type=None,
     unfreeze_blocks=2,
     dropout=None,
     use_meta=False,
@@ -690,6 +792,9 @@ def evaluate_test_ensemble(
     output_dir=None,
     n_bootstrap=1000,
     seed=42,
+    clip_model_name=DEFAULT_OPENAI_CLIP_MODEL,
+    prompt_set="erica",
+    class_prompts=None,
 ):
     """
     Evaluates 1 or more saved checkpoints on test_loader using `pretrained=False`
@@ -702,6 +807,7 @@ def evaluate_test_ensemble(
             "Pass allow_flip_tta=True only for full un-mirrored slices or flip-trained models."
         )
 
+    loss_type = _default_loss_type(backbone) if loss_type is None else loss_type
     dropout_rate = _default_dropout(backbone) if dropout is None else dropout
     aux_tasks = config.AUX_TASKS if multi_task else None
     meta_dim = 2 if use_meta else 0
@@ -719,6 +825,9 @@ def evaluate_test_ensemble(
             unfreeze_blocks=unfreeze_blocks,
             meta_dim=meta_dim,
             aux_tasks=aux_tasks,
+            clip_model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
         )
         m.load_state_dict(torch.load(path, map_location=device, weights_only=True))
         m.eval()
@@ -855,8 +964,15 @@ def _make_exp_name(
     pad_to_square,
     seed,
     external_source=None,
+    clip_model_name=None,
+    finetune=False,
 ):
-    parts = [backbone, loss_type, imbalance_mode]
+    parts = [backbone]
+    if backbone == "clip_openai" and clip_model_name and clip_model_name != DEFAULT_OPENAI_CLIP_MODEL:
+        parts.append(clip_model_name.lower().replace("/", "-"))
+    if backbone == "biomedclip_zeroshot":
+        parts.append("ft" if finetune else "zs")
+    parts.extend([loss_type, imbalance_mode])
     if external_source:
         parts.append(external_source)
     if multi_task:
@@ -878,7 +994,7 @@ def train(
     tune_thresholds=True,
     nested_thresholds=True,
     imbalance_mode="pos_weight",
-    loss_type="coral",
+    loss_type=None,
     label_smoothing=0.0,
     epochs=None,
     patience=None,
@@ -901,15 +1017,40 @@ def train(
     external_root=None,
     kaggle_dataset=None,
     split_hemispheres=False,
+    clip_model_name=DEFAULT_OPENAI_CLIP_MODEL,
+    prompt_set=None,
+    class_prompts=None,
+    finetune=False,
+    trainable_prototypes=False,
 ):
     if imbalance_mode not in VALID_IMBALANCE_MODES:
         raise ValueError(f"imbalance_mode must be one of {VALID_IMBALANCE_MODES}")
+
+    loss_type = _default_loss_type(backbone) if loss_type is None else loss_type
     if loss_type not in VALID_LOSS_TYPES:
         raise ValueError(f"loss_type must be one of {VALID_LOSS_TYPES}")
 
+    if backbone == "biomedclip_zeroshot" and loss_type != "soft_ce":
+        print(
+            f"[Info] backbone='biomedclip_zeroshot' outputs {config.NUM_CLASSES} class logits; "
+            f"overriding loss_type='{loss_type}' -> 'soft_ce'."
+        )
+        loss_type = "soft_ce"
+
+    prompt_set = prompt_set or ("dementia" if external_source is not None else "erica")
+    pure_zeroshot = backbone == "biomedclip_zeroshot" and not finetune
+    if pure_zeroshot:
+        unfreeze_blocks = 0
+        trainable_prototypes = False
+        epochs = 0
+        if multi_task or use_meta:
+            print("[Info] Pure zero-shot mode ignores --multi-task and --use-side-meta.")
+            multi_task = False
+            use_meta = False
+
     seed = config.RANDOM_SEED if seed is None else seed
     pad_to_square = config.PAD_TO_SQUARE if pad_to_square is None else pad_to_square
-    oversample = imbalance_mode == "oversample"
+    oversample = False if pure_zeroshot else (imbalance_mode == "oversample")
     return_aux = (multi_task or use_meta) and (external_source is None)
 
     if external_source is not None and (multi_task or use_meta):
@@ -926,17 +1067,25 @@ def train(
         pad_to_square=pad_to_square,
         seed=seed,
         external_source=external_source,
+        clip_model_name=clip_model_name,
+        finetune=finetune,
     )
     run_dir = config.OUTPUT_DIR / exp_name
     run_dir.mkdir(parents=True, exist_ok=True)
     config.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
 
     seed_everything(seed)
+    extra_info = ""
+    if backbone == "clip_openai":
+        extra_info = f" | CLIPModel: {clip_model_name}"
+    elif backbone == "biomedclip_zeroshot":
+        mode_lbl = "finetune" if finetune else "pure_zero_shot"
+        extra_info = f" | Mode: {mode_lbl} | PromptSet: {prompt_set}"
     print(
         f"Experiment: {exp_name}\n"
         f"Device: {device} | Backbone: {backbone} | Loss: {loss_type} | "
         f"Imbalance: {imbalance_mode} | PadToSquare: {pad_to_square} | "
-        f"MultiTask: {multi_task} | Meta: {use_meta}"
+        f"MultiTask: {multi_task} | Meta: {use_meta}{extra_info}"
     )
 
     run_config = {
@@ -948,7 +1097,7 @@ def train(
         "use_validation": use_validation,
         "n_splits": n_splits,
         "test_size": test_size,
-        "epochs": epochs or config.EPOCHS,
+        "epochs": 0 if pure_zeroshot else (epochs if epochs is not None else config.EPOCHS),
         "patience": patience or config.PATIENCE,
         "batch_size": batch_size or config.BATCH_SIZE,
         "dropout": _default_dropout(backbone) if dropout is None else dropout,
@@ -966,6 +1115,10 @@ def train(
         "external_source": external_source,
         "kaggle_dataset": kaggle_dataset,
         "split_hemispheres": split_hemispheres,
+        "clip_model_name": clip_model_name if backbone == "clip_openai" else None,
+        "prompt_set": prompt_set if backbone == "biomedclip_zeroshot" else None,
+        "finetune": finetune if backbone == "biomedclip_zeroshot" else None,
+        "trainable_prototypes": trainable_prototypes if backbone == "biomedclip_zeroshot" else None,
     }
     _save_json(run_config, run_dir / "config.json")
 
@@ -973,6 +1126,24 @@ def train(
     optimal_thresholds = None
     history_rows = []
     summary = {"exp_name": exp_name}
+    shared_zeroshot_model = None
+    if pure_zeroshot:
+        shared_zeroshot_model = build_model(
+            backbone=backbone,
+            num_classes=config.NUM_CLASSES,
+            dropout=_default_dropout(backbone) if dropout is None else dropout,
+            freeze_early=True,
+            device=device,
+            pretrained=True,
+            loss_type=loss_type,
+            unfreeze_blocks=0,
+            meta_dim=0,
+            aux_tasks=None,
+            clip_model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=False,
+        )
 
     if external_source is not None:
         tr_loader, va_loader, test_loader = get_external_dataloaders(
@@ -1011,6 +1182,11 @@ def train(
             use_meta=False,
             history_rows=history_rows,
             fold_idx=1,
+            clip_model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            model=shared_zeroshot_model,
         )
         ckpt_paths.append(ckpt_path)
         summary["val_qwk"] = float(best_qwk)
@@ -1035,11 +1211,16 @@ def train(
         )
         fold_qwks = []
         oof_probs_list, oof_targets_list, oof_sides_list, oof_files_list = [], [], [], []
+        zeroshot_ckpt = config.CHECKPOINT_DIR / f"{exp_name}_zeroshot.pth" if pure_zeroshot else None
 
         for fold, train_loader, val_loader in folds:
             seed_everything(seed + fold)
             print(f"\n========== Fold {fold}/{n_splits} ==========")
-            ckpt_path = config.CHECKPOINT_DIR / f"{exp_name}_fold{fold}.pth"
+            ckpt_path = (
+                zeroshot_ckpt
+                if pure_zeroshot
+                else config.CHECKPOINT_DIR / f"{exp_name}_fold{fold}.pth"
+            )
             best_qwk, val_probs, val_targets, val_sides, val_files = _train(
                 train_loader=train_loader,
                 device=device,
@@ -1063,9 +1244,15 @@ def train(
                 use_meta=use_meta,
                 history_rows=history_rows,
                 fold_idx=fold,
+                clip_model_name=clip_model_name,
+                prompt_set=prompt_set,
+                class_prompts=class_prompts,
+                trainable_prototypes=trainable_prototypes,
+                model=shared_zeroshot_model,
             )
             fold_qwks.append(float(best_qwk))
-            ckpt_paths.append(ckpt_path)
+            if not pure_zeroshot or not ckpt_paths:
+                ckpt_paths.append(ckpt_path)
             oof_probs_list.append(val_probs)
             oof_targets_list.append(val_targets)
             oof_sides_list.append(val_sides)
@@ -1175,6 +1362,11 @@ def train(
             use_meta=use_meta,
             history_rows=history_rows,
             fold_idx=0,
+            clip_model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            model=shared_zeroshot_model,
         )
         ckpt_paths.append(ckpt_path)
 
@@ -1189,7 +1381,34 @@ def train(
 def parse_args():
     parser = argparse.ArgumentParser(description="Train & evaluate ordinal MRI grading models.")
     parser.add_argument("--backbone", choices=VALID_BACKBONES, default="radimagenet_resnet50")
-    parser.add_argument("--loss-type", choices=VALID_LOSS_TYPES, default="coral")
+    parser.add_argument(
+        "--loss-type",
+        choices=VALID_LOSS_TYPES,
+        default=None,
+        help="Defaults to 'soft_ce' for biomedclip_zeroshot and 'coral' for other backbones.",
+    )
+    parser.add_argument(
+        "--clip-model-name",
+        type=str,
+        default=DEFAULT_OPENAI_CLIP_MODEL,
+        help="OpenAI CLIP architecture for --backbone clip_openai (e.g., ViT-B-16, ViT-B-32, ViT-L-14).",
+    )
+    parser.add_argument(
+        "--prompt-set",
+        choices=["erica", "dementia"],
+        default=None,
+        help="Zero-shot text prompt set for biomedclip_zeroshot (defaults to 'dementia' for external datasets, else 'erica').",
+    )
+    parser.add_argument(
+        "--finetune",
+        action="store_true",
+        help="Fine-tune biomedclip_zeroshot starting from its zero-shot text prototypes instead of pure zero-shot evaluation.",
+    )
+    parser.add_argument(
+        "--trainable-prototypes",
+        action="store_true",
+        help="Allow text class prototypes to be updated when running --backbone biomedclip_zeroshot --finetune.",
+    )
     parser.add_argument("--imbalance-mode", choices=VALID_IMBALANCE_MODES, default="pos_weight")
     parser.add_argument("--n-splits", type=int, default=5)
     parser.add_argument("--test-size", type=float, default=0.15)
@@ -1235,17 +1454,24 @@ def main():
     device = torch.device(args.device if args.device else ("cuda" if torch.cuda.is_available() else "cpu"))
     pad_to_square = not args.no_pad_to_square
     use_validation = not args.no_validation
+    resolved_loss_type = args.loss_type or _default_loss_type(args.backbone)
+    resolved_prompt_set = args.prompt_set or ("dementia" if args.external_source is not None else "erica")
+    pure_zeroshot = args.backbone == "biomedclip_zeroshot" and not args.finetune
+    effective_multi_task = args.multi_task and (args.external_source is None) and not pure_zeroshot
+    effective_use_meta = args.use_side_meta and (args.external_source is None) and not pure_zeroshot
 
     if args.eval_only:
         exp_name = args.exp_name or _make_exp_name(
             backbone=args.backbone,
-            loss_type=args.loss_type,
+            loss_type=resolved_loss_type,
             imbalance_mode=args.imbalance_mode,
-            multi_task=args.multi_task,
-            use_meta=args.use_side_meta,
+            multi_task=effective_multi_task,
+            use_meta=effective_use_meta,
             pad_to_square=pad_to_square,
             seed=args.seed,
             external_source=args.external_source,
+            clip_model_name=args.clip_model_name,
+            finetune=args.finetune,
         )
         run_dir = config.OUTPUT_DIR / exp_name
         ckpt_paths = sorted(config.CHECKPOINT_DIR.glob(f"{exp_name}_fold*.pth"))
@@ -1261,7 +1487,7 @@ def main():
             with open(thresh_path, "r", encoding="utf-8") as f:
                 thresholds = json.load(f).get("thresholds")
 
-        return_aux = (args.multi_task or args.use_side_meta) and (args.external_source is None)
+        return_aux = effective_multi_task or effective_use_meta
         if args.external_source is not None:
             _, _, test_loader = get_external_dataloaders(
                 source=args.external_source,
@@ -1307,14 +1533,16 @@ def main():
             device=device,
             backbone=args.backbone,
             thresholds=thresholds,
-            loss_type=args.loss_type,
+            loss_type=resolved_loss_type,
             unfreeze_blocks=args.unfreeze_blocks,
             dropout=args.dropout,
-            use_meta=args.use_side_meta and (args.external_source is None),
-            multi_task=args.multi_task and (args.external_source is None),
+            use_meta=effective_use_meta,
+            multi_task=effective_multi_task,
             output_dir=run_dir,
             n_bootstrap=args.n_bootstrap,
             seed=args.seed,
+            clip_model_name=args.clip_model_name,
+            prompt_set=resolved_prompt_set,
         )
         _save_json(test_metrics, run_dir / "test_metrics.json")
         return
@@ -1328,7 +1556,7 @@ def main():
         tune_thresholds=not args.no_tune_thresholds,
         nested_thresholds=not args.no_nested_thresholds,
         imbalance_mode=args.imbalance_mode,
-        loss_type=args.loss_type,
+        loss_type=resolved_loss_type,
         label_smoothing=args.label_smoothing,
         epochs=args.epochs,
         patience=args.patience,
@@ -1339,9 +1567,9 @@ def main():
         lr_head=args.lr_head,
         unfreeze_blocks=args.unfreeze_blocks,
         mixup_alpha=args.mixup_alpha,
-        multi_task=args.multi_task,
+        multi_task=effective_multi_task,
         aux_weight=args.aux_weight,
-        use_meta=args.use_side_meta,
+        use_meta=effective_use_meta,
         pad_to_square=pad_to_square,
         cache_images=args.cache_images,
         num_workers=args.num_workers,
@@ -1351,6 +1579,10 @@ def main():
         external_root=args.external_root,
         kaggle_dataset=args.kaggle_dataset,
         split_hemispheres=args.split_hemispheres,
+        clip_model_name=args.clip_model_name,
+        prompt_set=resolved_prompt_set,
+        finetune=args.finetune,
+        trainable_prototypes=args.trainable_prototypes,
     )
 
     if args.eval_test:
@@ -1360,14 +1592,16 @@ def main():
             device=device,
             backbone=args.backbone,
             thresholds=optimal_thresholds,
-            loss_type=args.loss_type,
+            loss_type=resolved_loss_type,
             unfreeze_blocks=args.unfreeze_blocks,
             dropout=args.dropout,
-            use_meta=args.use_side_meta and (args.external_source is None),
-            multi_task=args.multi_task and (args.external_source is None),
+            use_meta=effective_use_meta,
+            multi_task=effective_multi_task,
             output_dir=run_dir,
             n_bootstrap=args.n_bootstrap,
             seed=args.seed,
+            clip_model_name=args.clip_model_name,
+            prompt_set=resolved_prompt_set,
         )
         _save_json(test_metrics, run_dir / "test_metrics.json")
 
