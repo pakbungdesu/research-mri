@@ -17,6 +17,7 @@ from src.model import (
     CoralOrdinalLoss,
     CornOrdinalLoss,
     DEFAULT_OPENAI_CLIP_MODEL,
+    OpenAICLIPZeroShot,
     OrdinalBiomedCLIP,
     OrdinalOpenAICLIP,
     OrdinalRadImageNetResNet50,
@@ -31,11 +32,13 @@ from src.model import (
 )
 
 VALID_IMBALANCE_MODES = ("pos_weight", "oversample", "class_weight", "none")
+ZERO_SHOT_BACKBONES = ("biomedclip_zeroshot", "clip_openai_zeroshot")
 VALID_BACKBONES = (
     "radimagenet_resnet50",
     "biomedclip",
     "biomedclip_zeroshot",
     "clip_openai",
+    "clip_openai_zeroshot",
     "resnet18",
 )
 
@@ -281,6 +284,19 @@ def build_model(
             meta_dim=meta_dim,
             aux_tasks=aux_tasks,
         ).to(device)
+    if backbone == "clip_openai_zeroshot":
+        return OpenAICLIPZeroShot(
+            num_classes=num_classes,
+            unfreeze_blocks=unfreeze_blocks,
+            pretrained=pretrained,
+            model_name=clip_model_name,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            dropout=dropout,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+        ).to(device)
     if backbone == "clip_openai":
         return OrdinalOpenAICLIP(
             num_classes=num_classes,
@@ -380,11 +396,11 @@ def _evaluate(
 
 
 def _default_dropout(backbone):
-    return 0.25 if backbone in ("biomedclip", "biomedclip_zeroshot", "clip_openai") else 0.3
+    return 0.25 if backbone in ("biomedclip", "biomedclip_zeroshot", "clip_openai", "clip_openai_zeroshot") else 0.3
 
 
 def _default_loss_type(backbone):
-    return "soft_ce" if backbone == "biomedclip_zeroshot" else "coral"
+    return "soft_ce" if backbone in ZERO_SHOT_BACKBONES else "coral"
 
 
 def _make_optimizer(model, backbone, lr_backbone=None, lr_head=None, weight_decay=None):
@@ -394,7 +410,7 @@ def _make_optimizer(model, backbone, lr_backbone=None, lr_head=None, weight_deca
         hd_lr = 5e-4 if lr_head is None else lr_head
         bb_params = [p for p in model.visual.parameters() if p.requires_grad]
         hd_params = [p for p in model.head.parameters() if p.requires_grad]
-    elif backbone == "biomedclip_zeroshot":
+    elif backbone in ZERO_SHOT_BACKBONES:
         bb_lr = 1e-5 if lr_backbone is None else lr_backbone
         hd_lr = 5e-4 if lr_head is None else lr_head
         bb_params = [p for p in model.visual.parameters() if p.requires_grad]
@@ -968,9 +984,9 @@ def _make_exp_name(
     finetune=False,
 ):
     parts = [backbone]
-    if backbone == "clip_openai" and clip_model_name and clip_model_name != DEFAULT_OPENAI_CLIP_MODEL:
+    if backbone in ("clip_openai", "clip_openai_zeroshot") and clip_model_name and clip_model_name != DEFAULT_OPENAI_CLIP_MODEL:
         parts.append(clip_model_name.lower().replace("/", "-"))
-    if backbone == "biomedclip_zeroshot":
+    if backbone in ZERO_SHOT_BACKBONES:
         parts.append("ft" if finetune else "zs")
     parts.extend([loss_type, imbalance_mode])
     if external_source:
@@ -1030,15 +1046,15 @@ def train(
     if loss_type not in VALID_LOSS_TYPES:
         raise ValueError(f"loss_type must be one of {VALID_LOSS_TYPES}")
 
-    if backbone == "biomedclip_zeroshot" and loss_type != "soft_ce":
+    if backbone in ZERO_SHOT_BACKBONES and loss_type != "soft_ce":
         print(
-            f"[Info] backbone='biomedclip_zeroshot' outputs {config.NUM_CLASSES} class logits; "
+            f"[Info] backbone='{backbone}' outputs {config.NUM_CLASSES} class logits; "
             f"overriding loss_type='{loss_type}' -> 'soft_ce'."
         )
         loss_type = "soft_ce"
 
     prompt_set = prompt_set or ("dementia" if external_source is not None else "erica")
-    pure_zeroshot = backbone == "biomedclip_zeroshot" and not finetune
+    pure_zeroshot = backbone in ZERO_SHOT_BACKBONES and not finetune
     if pure_zeroshot:
         unfreeze_blocks = 0
         trainable_prototypes = False
@@ -1078,6 +1094,9 @@ def train(
     extra_info = ""
     if backbone == "clip_openai":
         extra_info = f" | CLIPModel: {clip_model_name}"
+    elif backbone == "clip_openai_zeroshot":
+        mode_lbl = "finetune" if finetune else "pure_zero_shot"
+        extra_info = f" | CLIPModel: {clip_model_name} | Mode: {mode_lbl} | PromptSet: {prompt_set}"
     elif backbone == "biomedclip_zeroshot":
         mode_lbl = "finetune" if finetune else "pure_zero_shot"
         extra_info = f" | Mode: {mode_lbl} | PromptSet: {prompt_set}"
@@ -1115,10 +1134,10 @@ def train(
         "external_source": external_source,
         "kaggle_dataset": kaggle_dataset,
         "split_hemispheres": split_hemispheres,
-        "clip_model_name": clip_model_name if backbone == "clip_openai" else None,
-        "prompt_set": prompt_set if backbone == "biomedclip_zeroshot" else None,
-        "finetune": finetune if backbone == "biomedclip_zeroshot" else None,
-        "trainable_prototypes": trainable_prototypes if backbone == "biomedclip_zeroshot" else None,
+        "clip_model_name": clip_model_name if backbone in ("clip_openai", "clip_openai_zeroshot") else None,
+        "prompt_set": prompt_set if backbone in ZERO_SHOT_BACKBONES else None,
+        "finetune": finetune if backbone in ZERO_SHOT_BACKBONES else None,
+        "trainable_prototypes": trainable_prototypes if backbone in ZERO_SHOT_BACKBONES else None,
     }
     _save_json(run_config, run_dir / "config.json")
 
@@ -1385,29 +1404,29 @@ def parse_args():
         "--loss-type",
         choices=VALID_LOSS_TYPES,
         default=None,
-        help="Defaults to 'soft_ce' for biomedclip_zeroshot and 'coral' for other backbones.",
+        help="Defaults to 'soft_ce' for zero-shot backbones and 'coral' for other backbones.",
     )
     parser.add_argument(
         "--clip-model-name",
         type=str,
         default=DEFAULT_OPENAI_CLIP_MODEL,
-        help="OpenAI CLIP architecture for --backbone clip_openai (e.g., ViT-B-16, ViT-B-32, ViT-L-14).",
+        help="OpenAI CLIP architecture for clip_openai / clip_openai_zeroshot (e.g., ViT-B-16, ViT-B-32, ViT-L-14).",
     )
     parser.add_argument(
         "--prompt-set",
         choices=["erica", "dementia"],
         default=None,
-        help="Zero-shot text prompt set for biomedclip_zeroshot (defaults to 'dementia' for external datasets, else 'erica').",
+        help="Zero-shot text prompt set for *_zeroshot backbones (defaults to 'dementia' for external datasets, else 'erica').",
     )
     parser.add_argument(
         "--finetune",
         action="store_true",
-        help="Fine-tune biomedclip_zeroshot starting from its zero-shot text prototypes instead of pure zero-shot evaluation.",
+        help="Fine-tune a *_zeroshot backbone starting from its zero-shot text prototypes instead of pure zero-shot evaluation.",
     )
     parser.add_argument(
         "--trainable-prototypes",
         action="store_true",
-        help="Allow text class prototypes to be updated when running --backbone biomedclip_zeroshot --finetune.",
+        help="Allow text class prototypes to be updated when running a *_zeroshot backbone with --finetune.",
     )
     parser.add_argument("--imbalance-mode", choices=VALID_IMBALANCE_MODES, default="pos_weight")
     parser.add_argument("--n-splits", type=int, default=5)
@@ -1456,7 +1475,7 @@ def main():
     use_validation = not args.no_validation
     resolved_loss_type = args.loss_type or _default_loss_type(args.backbone)
     resolved_prompt_set = args.prompt_set or ("dementia" if args.external_source is not None else "erica")
-    pure_zeroshot = args.backbone == "biomedclip_zeroshot" and not args.finetune
+    pure_zeroshot = args.backbone in ZERO_SHOT_BACKBONES and not args.finetune
     effective_multi_task = args.multi_task and (args.external_source is None) and not pure_zeroshot
     effective_use_meta = args.use_side_meta and (args.external_source is None) and not pure_zeroshot
 

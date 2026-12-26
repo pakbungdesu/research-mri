@@ -34,6 +34,9 @@ python -m src.train --backbone biomedclip_zeroshot --finetune --eval-test
 # 5-fold CV with OpenAI CLIP (default ViT-B-16; supports ViT-B-32, ViT-L-14 via --clip-model-name)
 python -m src.train --backbone clip_openai --clip-model-name ViT-B-16 --eval-test
 
+# Pure zero-shot OpenAI CLIP (or add --finetune to fine-tune from text prototypes)
+python -m src.train --backbone clip_openai_zeroshot --clip-model-name ViT-B-16 --eval-test
+
 # Compare imbalance handling & alternative ordinal losses
 python -m src.train --backbone resnet18 --imbalance-mode oversample --loss-type coral --eval-test
 python -m src.train --backbone resnet18 --imbalance-mode class_weight --loss-type corn --eval-test

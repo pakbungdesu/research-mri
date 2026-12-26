@@ -424,21 +424,17 @@ class OrdinalBiomedCLIP(nn.Module):
         return logits
 
 
-class BiomedCLIPZeroShot(nn.Module):
+class _CLIPZeroShotBase(nn.Module):
     """
-    Zero-shot (and optional zero-shot-initialized fine-tuning) BiomedCLIP classifier.
-    Uses PubMedBERT text encoder to compute L2-normalized class prototypes from prompt
-    templates, then classifies MRI images via scaled cosine similarity:
+    Shared base for zero-shot (and optional zero-shot-initialized fine-tuning) CLIP classifiers.
+    Encodes prompt templates into L2-normalized class prototypes and computes:
         logits = logit_scale.exp().clamp(max=100) * (norm(img_feat) @ norm(text_features).T)
-
-    Outputs K class logits (compatible with loss_type='soft_ce').
-    Set `unfreeze_blocks=0, trainable_prototypes=False` for pure zero-shot evaluation.
-    Set `unfreeze_blocks>0` (and optionally `trainable_prototypes=True`) to fine-tune
-    starting from the zero-shot text prototypes.
     """
 
     def __init__(
         self,
+        model_name,
+        pretrained_tag,
         num_classes=4,
         unfreeze_blocks=0,
         pretrained=True,
@@ -448,7 +444,7 @@ class BiomedCLIPZeroShot(nn.Module):
         dropout=0.25,
         meta_dim=0,
         aux_tasks=None,
-        context_length=256,
+        context_length=77,
     ):
         super().__init__()
         import open_clip
@@ -456,15 +452,20 @@ class BiomedCLIPZeroShot(nn.Module):
         _validate_num_classes(num_classes)
         self.num_classes = num_classes
         self.loss_type = "soft_ce"
+        self.model_name = model_name
         self.prompt_set = prompt_set
         self.meta_dim = meta_dim
         self.context_length = context_length
-        model_id = DEFAULT_BIOMEDCLIP_MODEL_ID
 
         if pretrained:
-            clip_model, _, _ = open_clip.create_model_and_transforms(model_id)
+            if pretrained_tag is None:
+                clip_model, _, _ = open_clip.create_model_and_transforms(model_name)
+            else:
+                clip_model, _, _ = open_clip.create_model_and_transforms(
+                    model_name, pretrained=pretrained_tag
+                )
         else:
-            clip_model = open_clip.create_model(model_id, pretrained=None)
+            clip_model = open_clip.create_model(model_name, pretrained=None)
 
         self.visual = clip_model.visual
         self.logit_scale = nn.Parameter(
@@ -484,7 +485,7 @@ class BiomedCLIPZeroShot(nn.Module):
                     f"class_prompts length ({len(prompts_by_class)}) must match num_classes ({num_classes})"
                 )
             self.class_prompts = prompts_by_class
-            tokenizer = open_clip.get_tokenizer(model_id)
+            tokenizer = open_clip.get_tokenizer(model_name)
 
             clip_model.eval()
             prototypes = []
@@ -536,6 +537,77 @@ class BiomedCLIPZeroShot(nn.Module):
             aux_logits = {name: head(feat, meta=meta) for name, head in self.aux_heads.items()}
             return logits, aux_logits
         return logits
+
+
+class BiomedCLIPZeroShot(_CLIPZeroShotBase):
+    """
+    Zero-shot (and optional zero-shot-initialized fine-tuning) BiomedCLIP classifier.
+    Uses PubMedBERT text encoder (context_length=256) to compute class prototypes.
+    """
+
+    def __init__(
+        self,
+        num_classes=4,
+        unfreeze_blocks=0,
+        pretrained=True,
+        prompt_set="erica",
+        class_prompts=None,
+        trainable_prototypes=False,
+        dropout=0.25,
+        meta_dim=0,
+        aux_tasks=None,
+        context_length=256,
+    ):
+        super().__init__(
+            model_name=DEFAULT_BIOMEDCLIP_MODEL_ID,
+            pretrained_tag=None,
+            num_classes=num_classes,
+            unfreeze_blocks=unfreeze_blocks,
+            pretrained=pretrained,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            dropout=dropout,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+            context_length=context_length,
+        )
+
+
+class OpenAICLIPZeroShot(_CLIPZeroShotBase):
+    """
+    Zero-shot (and optional zero-shot-initialized fine-tuning) OpenAI CLIP classifier.
+    Uses official 'openai' pretrained weights via open_clip (default ViT-B-16, context_length=77).
+    """
+
+    def __init__(
+        self,
+        num_classes=4,
+        unfreeze_blocks=0,
+        pretrained=True,
+        model_name=DEFAULT_OPENAI_CLIP_MODEL,
+        prompt_set="erica",
+        class_prompts=None,
+        trainable_prototypes=False,
+        dropout=0.25,
+        meta_dim=0,
+        aux_tasks=None,
+        context_length=77,
+    ):
+        super().__init__(
+            model_name=model_name,
+            pretrained_tag="openai",
+            num_classes=num_classes,
+            unfreeze_blocks=unfreeze_blocks,
+            pretrained=pretrained,
+            prompt_set=prompt_set,
+            class_prompts=class_prompts,
+            trainable_prototypes=trainable_prototypes,
+            dropout=dropout,
+            meta_dim=meta_dim,
+            aux_tasks=aux_tasks,
+            context_length=context_length,
+        )
 
 
 class OrdinalOpenAICLIP(nn.Module):
