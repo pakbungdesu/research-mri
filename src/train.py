@@ -1276,6 +1276,7 @@ def train(
             oof_targets_list.append(val_targets)
             oof_sides_list.append(val_sides)
             oof_files_list.append(val_files)
+            _save_history_csv(history_rows, run_dir / "history.csv")
 
         mean_val = float(np.mean(fold_qwks))
         std_val = float(np.std(fold_qwks))
